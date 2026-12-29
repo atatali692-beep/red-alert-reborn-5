@@ -1,0 +1,260 @@
+{
+  "warheads": {
+    "ap_precision": {
+      "id": "ap_precision",
+      "splash_radius": 0.45,
+      "prone_mult": 0.5,
+      "verses": {
+        "infantry": 0.45,
+        "light_armor": 1.0,
+        "heavy_armor": 1.15,
+        "building": 0.85,
+        "defense": 0.9
+      }
+    },
+    "kinetic_rifle": {
+      "id": "kinetic_rifle",
+      "splash_radius": 0.0,
+      "prone_mult": 0.55,
+      "verses": {
+        "infantry": 1.15,
+        "light_armor": 0.35,
+        "heavy_armor": 0.15,
+        "building": 0.2,
+        "defense": 0.15
+      }
+    },
+    "heavy_he": {
+      "id": "heavy_he",
+      "splash_radius": 0.85,
+      "prone_mult": 0.7,
+      "verses": {
+        "infantry": 0.9,
+        "light_armor": 1.05,
+        "heavy_armor": 0.95,
+        "building": 1.15,
+        "defense": 1.25
+      }
+    },
+    "auto_cannon": {
+      "id": "auto_cannon",
+      "splash_radius": 0.0,
+      "prone_mult": 0.55,
+      "verses": {
+        "infantry": 1.0,
+        "light_armor": 0.45,
+        "heavy_armor": 0.2,
+        "building": 0.25,
+        "defense": 0.2
+      }
+    },
+    "artillery_he": {
+      "id": "artillery_he",
+      "splash_radius": 1.35,
+      "prone_mult": 0.65,
+      "verses": {
+        "infantry": 1.15,
+        "light_armor": 0.95,
+        "heavy_armor": 0.85,
+        "building": 1.35,
+        "defense": 1.4
+      }
+    },
+    "incendiary_warhead": {
+      "id": "incendiary_warhead",
+      "splash_radius": 1.25,
+      "prone_mult": 0.75,
+      "verses": {
+        "infantry": 1.25,
+        "light_armor": 0.9,
+        "heavy_armor": 0.75,
+        "building": 1.3,
+        "defense": 1.25
+      }
+    },
+    "emp_warhead": {
+      "id": "emp_warhead",
+      "splash_radius": 0.95,
+      "prone_mult": 0.6,
+      "verses": {
+        "infantry": 0.35,
+        "light_armor": 1.2,
+        "heavy_armor": 1.1,
+        "building": 0.55,
+        "defense": 1.25
+      }
+    },
+    "rocket_ap": {
+      "id": "rocket_ap",
+      "splash_radius": 0.35,
+      "prone_mult": 0.55,
+      "verses": {
+        "infantry": 0.35,
+        "light_armor": 1.25,
+        "heavy_armor": 1.2,
+        "building": 0.75,
+        "defense": 0.85
+      }
+    }
+  },
+  "weapons": {
+    "aegis_rail_cannon": {
+      "id": "aegis_rail_cannon",
+      "damage": 48.0,
+      "range": 6.6,
+      "cooldown": 1.65,
+      "projectile_speed": 15.5,
+      "projectile_type": "rail_bolt",
+      "warhead_id": "ap_precision",
+      "burst": 1,
+      "burst_delay": 0.0,
+      "muzzle_color": "#60A5FA"
+    },
+    "aegis_pulse_rifle": {
+      "id": "aegis_pulse_rifle",
+      "damage": 14.0,
+      "range": 4.4,
+      "cooldown": 0.85,
+      "projectile_speed": 20.0,
+      "projectile_type": "tracer",
+      "warhead_id": "kinetic_rifle",
+      "burst": 2,
+      "burst_delay": 0.12,
+      "muzzle_color": "#93C5FD"
+    },
+    "pact_heavy_shell": {
+      "id": "pact_heavy_shell",
+      "damage": 56.0,
+      "range": 5.8,
+      "cooldown": 2.05,
+      "projectile_speed": 11.5,
+      "projectile_type": "shell",
+      "warhead_id": "heavy_he",
+      "burst": 1,
+      "burst_delay": 0.0,
+      "muzzle_color": "#F97316"
+    },
+    "pact_assault_rifle": {
+      "id": "pact_assault_rifle",
+      "damage": 12.0,
+      "range": 4.0,
+      "cooldown": 0.82,
+      "projectile_speed": 18.0,
+      "projectile_type": "tracer",
+      "warhead_id": "auto_cannon",
+      "burst": 2,
+      "burst_delay": 0.11,
+      "muzzle_color": "#FBBF24"
+    },
+    "aegis_rail_turret": {
+      "id": "aegis_rail_turret",
+      "damage": 54.0,
+      "range": 7.4,
+      "cooldown": 1.35,
+      "projectile_speed": 18.0,
+      "projectile_type": "rail_bolt",
+      "warhead_id": "ap_precision",
+      "burst": 1,
+      "burst_delay": 0.0,
+      "muzzle_color": "#38BDF8"
+    },
+    "aegis_arc_lance": {
+      "id": "aegis_arc_lance",
+      "damage": 88.0,
+      "range": 8.6,
+      "cooldown": 2.35,
+      "projectile_speed": 38.0,
+      "projectile_type": "arc_lance",
+      "warhead_id": "ap_precision",
+      "burst": 1,
+      "burst_delay": 0.0,
+      "muzzle_color": "#22D3EE"
+    },
+    "pact_bunker_cannon": {
+      "id": "pact_bunker_cannon",
+      "damage": 62.0,
+      "range": 7.2,
+      "cooldown": 1.65,
+      "projectile_speed": 14.0,
+      "projectile_type": "shell",
+      "warhead_id": "heavy_he",
+      "burst": 1,
+      "burst_delay": 0.0,
+      "muzzle_color": "#FB923C"
+    },
+    "aegis_mortar": {
+      "id": "aegis_mortar",
+      "damage": 76.0,
+      "range": 10.2,
+      "min_range": 2.6,
+      "cooldown": 3.4,
+      "projectile_speed": 9.2,
+      "projectile_type": "shell",
+      "arc_height": 2.1,
+      "must_stop_to_fire": true,
+      "warhead_id": "artillery_he",
+      "burst": 1,
+      "burst_delay": 0.0,
+      "muzzle_color": "#38BDF8"
+    },
+    "iron_howitzer": {
+      "id": "iron_howitzer",
+      "damage": 68.0,
+      "range": 9.8,
+      "min_range": 2.8,
+      "cooldown": 3.6,
+      "projectile_speed": 8.6,
+      "projectile_type": "shell",
+      "arc_height": 2.4,
+      "must_stop_to_fire": true,
+      "status_effect": "burn",
+      "status_duration": 4.0,
+      "status_dps": 12.0,
+      "warhead_id": "incendiary_warhead",
+      "burst": 1,
+      "burst_delay": 0.0,
+      "muzzle_color": "#F97316"
+    },
+    "emp_launcher": {
+      "id": "emp_launcher",
+      "damage": 38.0,
+      "range": 8.4,
+      "cooldown": 2.9,
+      "projectile_speed": 15.0,
+      "projectile_type": "arc_lance",
+      "status_effect": "emp",
+      "status_duration": 2.8,
+      "warhead_id": "emp_warhead",
+      "burst": 1,
+      "burst_delay": 0.0,
+      "muzzle_color": "#22D3EE"
+    },
+    "rocket_pod": {
+      "id": "rocket_pod",
+      "damage": 34.0,
+      "range": 6.4,
+      "cooldown": 1.85,
+      "projectile_speed": 12.5,
+      "projectile_type": "missile",
+      "arc_height": 0.45,
+      "homing": true,
+      "warhead_id": "rocket_ap",
+      "burst": 2,
+      "burst_delay": 0.22,
+      "muzzle_color": "#FDE047"
+    },
+    "scout_autocannon": {
+      "id": "scout_autocannon",
+      "damage": 18.0,
+      "range": 5.8,
+      "cooldown": 0.65,
+      "projectile_speed": 19.0,
+      "projectile_type": "tracer",
+      "fire_on_move": true,
+      "warhead_id": "auto_cannon",
+      "burst": 2,
+      "burst_delay": 0.10,
+      "muzzle_color": "#60A5FA"
+    }
+  }
+}
