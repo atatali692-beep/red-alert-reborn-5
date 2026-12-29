@@ -5,12 +5,6 @@ extends Node2D
 ## buildings, 8-direction tanks & harvester, 8-direction animated infantry, and
 ## 16-frame fiery explosion animations) with viewport frustum culling.
 
-const ATLAS_DIR: String = "res://assets/sprites/"
-const META_PATH: String = "res://assets/sprites/atlases_meta.json"
-const FOG_SHADER_PATH: String = "res://shaders/fog_of_war.gdshader"
-
-const WATER_SHADER_PATH: String = "res://shaders/water_animated.gdshader"
-
 enum RenderLayer {
 	SHADOWS = 0,
 	WATER = 1,
@@ -27,6 +21,12 @@ enum LodBand {
 	MID = 1,
 	OVERVIEW = 2,
 }
+
+const ATLAS_DIR: String = "res://assets/sprites/"
+const META_PATH: String = "res://assets/sprites/atlases_meta.json"
+const FOG_SHADER_PATH: String = "res://shaders/fog_of_war.gdshader"
+
+const WATER_SHADER_PATH: String = "res://shaders/water_animated.gdshader"
 
 const LOD_MID_ZOOM: float = 0.55
 const LOD_OVERVIEW_ZOOM: float = 0.30

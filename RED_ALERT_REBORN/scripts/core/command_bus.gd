@@ -7,10 +7,11 @@ signal command_executed(entry: Dictionary)
 
 const MAX_LOG_SIZE: int = 2048
 
+var record_log: bool = true
+
 var _pending: Array[Dictionary] = []
 var _log: Array[Dictionary] = []
 var _next_seq: int = 1
-var record_log: bool = true
 
 var _world: WorldManager = null
 var _units: UnitManager = null

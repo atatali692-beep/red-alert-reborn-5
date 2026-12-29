@@ -76,11 +76,10 @@ var buildable_mask: PackedByteArray = PackedByteArray()
 var chunk_bounds: Array[Rect2] = []
 var dirty_chunks: Dictionary = {}
 var ore_cells: Array[Vector2i] = []
-var _ore_cell_set: Dictionary = {}
 var gem_cells: Array[Vector2i] = []
-var _gem_cell_set: Dictionary = {}
-
 var astar: AStarGrid2D = AStarGrid2D.new()
+var _ore_cell_set: Dictionary = {}
+var _gem_cell_set: Dictionary = {}
 
 
 func build_stage1_map(p_width: int = 32, p_height: int = 32) -> void:

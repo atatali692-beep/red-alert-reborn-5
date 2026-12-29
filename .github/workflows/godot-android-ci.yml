@@ -158,6 +158,27 @@ jobs:
       - name: Run Stage 9 automated GDScript tests (R8 fog shader & radar minimap)
         run: godot --headless --path "${PROJECT_DIR}" -s res://tests/run_stage9_tests.gd
 
+      - name: Run Stage 11 automated GDScript tests (CommandBus, AudioManager, SaveManager & roster parity)
+        run: godot --headless --path "${PROJECT_DIR}" -s res://tests/run_stage11_tests.gd
+
+      - name: Run Stage 12 automated GDScript tests (WorldMap v2, gems, water depth & bridges)
+        run: godot --headless --path "${PROJECT_DIR}" -s res://tests/run_stage12_tests.gd
+
+      - name: Run Stage 13 automated GDScript tests (chunked terrain cache, water shader & LOD)
+        run: godot --headless --path "${PROJECT_DIR}" -s res://tests/run_stage13_tests.gd
+
+      - name: Run Stage 15 automated GDScript tests (dirty-rect fog, HPA* & flow-field)
+        run: godot --headless --path "${PROJECT_DIR}" -s res://tests/run_stage15_tests.gd
+
+      - name: Run Stage 16 automated GDScript tests (split hull/turret & atlas packing)
+        run: godot --headless --path "${PROJECT_DIR}" -s res://tests/run_stage16_tests.gd
+
+      - name: Run Stage 17 automated GDScript tests (5 biomes, props & weather overlay)
+        run: godot --headless --path "${PROJECT_DIR}" -s res://tests/run_stage17_tests.gd
+
+      - name: Run Stage 18 automated GDScript tests (bus layout, 27 OGGs, EVA voices & cooldowns)
+        run: godot --headless --path "${PROJECT_DIR}" -s res://tests/run_stage18_tests.gd
+
       - name: Smoke-test main.tscn boot & all UI/renderer scripts headlessly
         run: |
           if ! grep -q 'assets/sprites/\*\.json' "${PROJECT_DIR}/export_presets.cfg"; then
