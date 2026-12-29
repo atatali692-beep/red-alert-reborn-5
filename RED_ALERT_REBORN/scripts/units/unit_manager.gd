@@ -9,6 +9,9 @@ extends Node
 signal unit_destroyed(unit_id: int, pos: Vector2, faction: String, category: String)
 signal unit_promoted(unit_id: int, new_rank: int)
 signal unit_crushed(crusher_id: int, victim_id: int, pos: Vector2, victim_faction: String)
+signal mcv_deployed(unit_id: int, building_id: int, faction: String)
+signal engineer_sabotaged(eng_id: int, building_id: int, damage: float)
+signal unit_drowned(unit_id: int, pos: Vector2, faction: String)
 
 const XP_VETERAN: int = 120
 const XP_ELITE: int = 300
@@ -78,6 +81,14 @@ func spawn_unit(type_id: String, cell: Vector2i, faction_override: String = "") 
 		"visual_style": str(def.get("visual_style", "tank_aegis")),
 		"role_tint": str(def.get("role_tint", "")),
 		"is_engineer": bool(def.get("is_engineer", false)),
+		"is_medic": bool(def.get("is_medic", false)),
+		"is_transport": bool(def.get("is_transport", false)),
+		"is_mcv": bool(def.get("is_mcv", false)),
+		"amphibious": bool(def.get("amphibious", false)),
+		"detects_stealth": bool(def.get("detects_stealth", false)),
+		"capacity": int(def.get("capacity", 0)),
+		"role_tag": str(def.get("role_tag", "")),
+		"domain": str(def.get("domain", "ground")),
 		"pos": start_pos,
 		"prev_pos": start_pos,
 		"vel": Vector2.ZERO,
@@ -103,6 +114,9 @@ func spawn_unit(type_id: String, cell: Vector2i, faction_override: String = "") 
 		"emp_timer": 0.0,
 		"burn_timer": 0.0,
 		"burn_dps": 0.0,
+		"slow_timer": 0.0,
+		"heal_timer": 0.0,
+		"heal_hps": 0.0,
 		"crushed": false,
 		"hp": max_hp,
 		"max_hp": max_hp,
@@ -128,6 +142,16 @@ func spawn_unit(type_id: String, cell: Vector2i, faction_override: String = "") 
 		"move_goal": start_pos,
 		"stuck_timer": 0.0,
 		"stuck_ref_pos": start_pos,
+		"deploy_to_building": str(def.get("deploy_to_building", "")),
+		"garrisoned_in": -1,
+		"secondary_weapon_id": str(def.get("secondary_weapon_id", "")),
+		"stealthed": bool(def.get("stealthed", false)),
+		"stealth_reveal_on_fire": float(def.get("stealth_reveal_on_fire", 0.0)),
+		"stealth_reveal_timer": 0.0,
+		"detected_by_enemy": false,
+		"sonar_range": float(def.get("sonar_range", 0.0)),
+		"passengers": [],
+		"inside_transport": -1,
 	}
 	_id_to_index[uid] = _units.size()
 	_units.append(unit)
@@ -258,9 +282,11 @@ func issue_move_order(
 		clampf(world_dest.x, 0.5, float(world.width) - 1.5),
 		clampf(world_dest.y, 0.5, float(world.height) - 1.5)
 	)
-	var dest_cell: Vector2i = world.find_nearest_walkable(
-		Vector2i(int(round(clamped_dest.x)), int(round(clamped_dest.y)))
-	)
+	var raw_cell := Vector2i(int(round(clamped_dest.x)), int(round(clamped_dest.y)))
+	var dest_cell: Vector2i = raw_cell
+	if not _is_cell_passable_for_unit(u, raw_cell.x, raw_cell.y, world):
+		if str(u.get("domain", "ground")) == "ground" and not bool(u.get("amphibious", false)):
+			dest_cell = world.find_nearest_walkable(raw_cell)
 	var safe_dest := Vector2(float(dest_cell.x), float(dest_cell.y))
 
 	if queue_order and str(u["state"]) != "idle":
@@ -437,6 +463,20 @@ func is_turret_offset_from_hull(uid: int, threshold_rad: float = 0.22) -> bool:
 	return diff >= threshold_rad
 
 
+func is_slowed(uid: int) -> bool:
+	var u: Dictionary = get_unit(uid)
+	if u.is_empty() or not u["alive"]:
+		return false
+	return float(u.get("slow_timer", 0.0)) > 0.0
+
+
+func is_healing(uid: int) -> bool:
+	var u: Dictionary = get_unit(uid)
+	if u.is_empty() or not u["alive"]:
+		return false
+	return float(u.get("heal_timer", 0.0)) > 0.0
+
+
 func apply_status_effect(
 	uid: int, effect_type: String, duration: float, dps: float = 0.0
 ) -> bool:
@@ -450,41 +490,103 @@ func apply_status_effect(
 		u["burn_timer"] = maxf(float(u.get("burn_timer", 0.0)), duration)
 		u["burn_dps"] = maxf(float(u.get("burn_dps", 0.0)), dps)
 		return true
+	if effect_type == "slow":
+		u["slow_timer"] = maxf(float(u.get("slow_timer", 0.0)), duration)
+		return true
+	if effect_type == "heal":
+		u["heal_timer"] = maxf(float(u.get("heal_timer", 0.0)), duration)
+		u["heal_hps"] = maxf(float(u.get("heal_hps", 0.0)), maxf(1.0, dps))
+		return true
 	return false
+
+
+func deploy_mcv(uid: int, buildings: BuildingManager, world: WorldManager) -> int:
+	var u: Dictionary = get_unit(uid)
+	if u.is_empty() or not u["alive"] or buildings == null or world == null:
+		return -1
+	var b_type: String = str(u.get("deploy_to_building", ""))
+	if b_type.is_empty():
+		return -1
+	var reg: Node = _data_registry if _data_registry != null else Services.data_registry(self)
+	if reg == null:
+		return -1
+	var bdef: Dictionary = reg.call("get_building", b_type)
+	if bdef.is_empty():
+		return -1
+	var fp_arr: Array = bdef.get("footprint", [3, 3])
+	var fp := Vector2i(int(fp_arr[0]), int(fp_arr[1]))
+	var pos: Vector2 = u["pos"]
+	var origin := Vector2i(
+		int(round(pos.x)) - int(floor(float(fp.x) * 0.5)),
+		int(round(pos.y)) - int(floor(float(fp.y) * 0.5))
+	)
+	if not world.can_place_building(origin, fp):
+		return -1
+	var fac: String = str(u["faction"])
+	var hp_ratio: float = clampf(float(u["hp"]) / maxf(1.0, float(u["max_hp"])), 0.1, 1.0)
+	var bid: int = buildings.spawn_building(b_type, origin, world, fac)
+	if bid <= 0:
+		return -1
+	var b: Dictionary = buildings.get_building(bid)
+	if not b.is_empty():
+		b["hp"] = maxf(1.0, float(b["max_hp"]) * hp_ratio)
+	buildings.start_construction_unfold(bid, 0.9)
+	u["hp"] = 0.0
+	u["alive"] = false
+	u["selected"] = false
+	(u["queued_orders"] as Array).clear()
+	mcv_deployed.emit(uid, bid, fac)
+	return bid
 
 
 func try_engineer_action(
 	eng_id: int, target_building_id: int, buildings: BuildingManager
 ) -> bool:
+	return not try_engineer_action_detailed(eng_id, target_building_id, buildings, false).is_empty()
+
+
+func try_engineer_action_detailed(
+	eng_id: int,
+	target_building_id: int,
+	buildings: BuildingManager,
+	force_sabotage: bool = false
+) -> String:
 	var eng: Dictionary = get_unit(eng_id)
 	if eng.is_empty() or not eng["alive"] or not bool(eng.get("is_engineer", false)):
-		return false
+		return ""
 	if buildings == null:
-		return false
+		return ""
 	var tb: Dictionary = buildings.get_building(target_building_id)
 	if tb.is_empty() or not tb["alive"]:
-		return false
+		return ""
 	var fp: Vector2i = tb.get("footprint", Vector2i(2, 2))
 	var max_reach: float = float(maxi(fp.x, fp.y)) * 0.75 + 1.5
 	if (eng["pos"] as Vector2).distance_to(tb["pos"]) > max_reach:
-		return false
+		return ""
 	var eng_faction: String = str(eng["faction"])
 	var b_faction: String = str(tb["faction"])
-	var consumed: bool = false
+	var outcome: String = ""
 	if b_faction == eng_faction:
 		if float(tb["hp"]) < float(tb["max_hp"]) - 0.5:
 			tb["hp"] = float(tb["max_hp"])
 			tb["repairing"] = false
-			consumed = true
+			outcome = "repair"
 	else:
-		consumed = buildings.capture_building(target_building_id, eng_faction)
-	if consumed:
+		var can_cap: bool = bool(tb.get("capturable", true)) and not force_sabotage
+		if can_cap and buildings.capture_building(target_building_id, eng_faction):
+			outcome = "capture"
+		else:
+			var sab_dmg: float = maxf(400.0, float(tb["max_hp"]) * 0.55)
+			buildings.apply_damage(target_building_id, sab_dmg)
+			engineer_sabotaged.emit(eng_id, target_building_id, sab_dmg)
+			outcome = "sabotage"
+	if not outcome.is_empty():
 		eng["hp"] = 0.0
 		eng["alive"] = false
 		eng["selected"] = false
 		(eng["queued_orders"] as Array).clear()
 		unit_destroyed.emit(eng_id, eng["pos"], eng_faction, str(eng["category"]))
-	return consumed
+	return outcome
 
 
 func apply_damage(
@@ -504,6 +606,16 @@ func apply_damage(
 		u["selected"] = false
 		u["prone_timer"] = 0.0
 		(u["queued_orders"] as Array).clear()
+		var tr_pass: Array = u.get("passengers", [])
+		for pid_raw in tr_pass:
+			var pu: Dictionary = get_unit(int(pid_raw))
+			if not pu.is_empty() and pu["alive"]:
+				pu["hp"] = 0.0
+				pu["alive"] = false
+				pu["inside_transport"] = -1
+				pu["selected"] = false
+				unit_destroyed.emit(int(pu["id"]), u["pos"], str(pu["faction"]), str(pu["category"]))
+		tr_pass.clear()
 		unit_destroyed.emit(uid, u["pos"], str(u["faction"]), str(u["category"]))
 		return true
 	if trigger_prone and bool(u.get("can_prone", false)):
@@ -511,9 +623,150 @@ func apply_damage(
 	return false
 
 
-func step_movement(dt: float, world: WorldManager, spatial_hash: SpatialHash2D) -> void:
+func is_unit_stealthed_from(u: Dictionary, observer_faction: String) -> bool:
+	if u.is_empty() or not u["alive"]:
+		return false
+	if str(u["faction"]) == observer_faction:
+		return false
+	if not bool(u.get("stealthed", false)):
+		return false
+	if float(u.get("stealth_reveal_timer", 0.0)) > 0.0:
+		return false
+	if bool(u.get("detected_by_enemy", false)):
+		return false
+	return true
+
+
+func step_sonar_detection(dt: float) -> void:
 	for u in _units:
 		if not u["alive"]:
+			continue
+		var rev_t: float = float(u.get("stealth_reveal_timer", 0.0))
+		if rev_t > 0.0:
+			u["stealth_reveal_timer"] = maxf(0.0, rev_t - dt)
+		if bool(u.get("stealthed", false)):
+			u["detected_by_enemy"] = false
+
+	for det in _units:
+		if not det["alive"] or not bool(det.get("detects_stealth", false)):
+			continue
+		if int(det.get("inside_transport", -1)) >= 0 or int(det.get("garrisoned_in", -1)) >= 0:
+			continue
+		var d_fac: String = str(det["faction"])
+		var d_rad: float = float(det.get("sonar_range", 0.0))
+		if d_rad <= 0.1:
+			d_rad = float(det.get("sight_range", 6.5))
+		var d_rad_sq: float = d_rad * d_rad
+		var d_pos: Vector2 = det["pos"]
+		for sub in _units:
+			if not sub["alive"] or not bool(sub.get("stealthed", false)) or str(sub["faction"]) == d_fac:
+				continue
+			if d_pos.distance_squared_to(sub["pos"]) <= d_rad_sq:
+				sub["detected_by_enemy"] = true
+
+
+func handle_bridge_collapsed(cell: Vector2i) -> int:
+	var drowned: int = 0
+	for u in _units:
+		if not u["alive"]:
+			continue
+		if int(u.get("inside_transport", -1)) >= 0 or int(u.get("garrisoned_in", -1)) >= 0:
+			continue
+		var up: Vector2 = u["pos"]
+		var u_cell := Vector2i(int(round(up.x)), int(round(up.y)))
+		if u_cell != cell:
+			continue
+		var dom: String = str(u.get("domain", "ground"))
+		var amphib: bool = bool(u.get("amphibious", false)) or dom == "amphibious"
+		if dom == "naval" or dom == "sub" or dom == "air" or amphib:
+			continue
+		var uid: int = int(u["id"])
+		var u_fac: String = str(u["faction"])
+		u["hp"] = 0.0
+		u["alive"] = false
+		u["selected"] = false
+		(u["queued_orders"] as Array).clear()
+		unit_drowned.emit(uid, up, u_fac)
+		unit_destroyed.emit(uid, up, u_fac, str(u["category"]))
+		drowned += 1
+	return drowned
+
+
+func try_engineer_repair_bridge(eng_id: int, cell: Vector2i, world: WorldManager) -> bool:
+	if world == null:
+		return false
+	var eng: Dictionary = get_unit(eng_id)
+	if eng.is_empty() or not eng["alive"] or not bool(eng.get("is_engineer", false)):
+		return false
+	var target_v := Vector2(float(cell.x), float(cell.y))
+	if (eng["pos"] as Vector2).distance_to(target_v) > 2.4:
+		return false
+	if not world.repair_bridge_cell(cell.x, cell.y):
+		return false
+	var eng_fac: String = str(eng["faction"])
+	eng["hp"] = 0.0
+	eng["alive"] = false
+	eng["selected"] = false
+	(eng["queued_orders"] as Array).clear()
+	unit_destroyed.emit(eng_id, eng["pos"], eng_fac, str(eng["category"]))
+	return true
+
+
+func load_transport(transport_id: int, passenger_id: int) -> bool:
+	var tr: Dictionary = get_unit(transport_id)
+	var pa: Dictionary = get_unit(passenger_id)
+	if tr.is_empty() or not tr["alive"] or pa.is_empty() or not pa["alive"]:
+		return false
+	if not bool(tr.get("is_transport", false)) or int(tr.get("capacity", 0)) <= 0:
+		return false
+	if str(tr["faction"]) != str(pa["faction"]) or str(pa["category"]) != "infantry":
+		return false
+	if int(pa.get("inside_transport", -1)) >= 0 or int(pa.get("garrisoned_in", -1)) >= 0:
+		return false
+	if (tr["pos"] as Vector2).distance_to(pa["pos"]) > 2.6:
+		return false
+	var pass_list: Array = tr["passengers"]
+	if pass_list.size() >= int(tr["capacity"]):
+		return false
+	pass_list.append(passenger_id)
+	pa["inside_transport"] = transport_id
+	pa["selected"] = false
+	pa["state"] = "idle"
+	pa["vel"] = Vector2.ZERO
+	pa["path"] = PackedVector2Array()
+	pa["pos"] = tr["pos"]
+	pa["prev_pos"] = tr["pos"]
+	return true
+
+
+func unload_transport(transport_id: int, world: WorldManager) -> int:
+	if world == null:
+		return 0
+	var tr: Dictionary = get_unit(transport_id)
+	if tr.is_empty() or not tr["alive"]:
+		return 0
+	var pass_list: Array = tr.get("passengers", [])
+	if pass_list.is_empty():
+		return 0
+	var orig := Vector2i(int(round(float(tr["pos"].x))), int(round(float(tr["pos"].y))))
+	var drop_cell: Vector2i = world.find_nearest_walkable(orig, 4)
+	var drop_pos := Vector2(float(drop_cell.x), float(drop_cell.y))
+	var released: int = 0
+	for pid_raw in pass_list:
+		var pa: Dictionary = get_unit(int(pid_raw))
+		if pa.is_empty() or not pa["alive"]:
+			continue
+		pa["inside_transport"] = -1
+		pa["pos"] = drop_pos
+		pa["prev_pos"] = drop_pos
+		released += 1
+	pass_list.clear()
+	return released
+
+
+func step_movement(dt: float, world: WorldManager, spatial_hash: SpatialHash2D) -> void:
+	for u in _units:
+		if not u["alive"] or int(u.get("garrisoned_in", -1)) >= 0 or int(u.get("inside_transport", -1)) >= 0:
 			continue
 		u["prev_pos"] = u["pos"]
 		u["cooldown"] = maxf(0.0, float(u["cooldown"]) - dt)
@@ -522,6 +775,14 @@ func step_movement(dt: float, world: WorldManager, spatial_hash: SpatialHash2D) 
 		u["hit_flash"] = maxf(0.0, float(u["hit_flash"]) - dt)
 		u["prone_timer"] = maxf(0.0, float(u.get("prone_timer", 0.0)) - dt)
 		u["emp_timer"] = maxf(0.0, float(u.get("emp_timer", 0.0)) - dt)
+		u["slow_timer"] = maxf(0.0, float(u.get("slow_timer", 0.0)) - dt)
+
+		var heal_t: float = float(u.get("heal_timer", 0.0))
+		if heal_t > 0.0:
+			u["heal_timer"] = maxf(0.0, heal_t - dt)
+			var h_rate: float = float(u.get("heal_hps", 0.0))
+			if h_rate > 0.0 and float(u["hp"]) < float(u["max_hp"]):
+				u["hp"] = minf(float(u["max_hp"]), float(u["hp"]) + h_rate * dt)
 
 		var burn_t: float = float(u.get("burn_timer", 0.0))
 		if burn_t > 0.0:
@@ -545,6 +806,8 @@ func step_movement(dt: float, world: WorldManager, spatial_hash: SpatialHash2D) 
 		var eff_speed: float = float(u["speed"])
 		if float(u.get("prone_timer", 0.0)) > 0.0:
 			eff_speed *= float(u.get("prone_speed_mult", 0.5))
+		if float(u.get("slow_timer", 0.0)) > 0.0:
+			eff_speed *= 0.55
 		var desired_vel := Vector2.ZERO
 		var path: PackedVector2Array = u["path"]
 		var path_idx: int = int(u["path_index"])
@@ -630,8 +893,13 @@ func step_movement(dt: float, world: WorldManager, spatial_hash: SpatialHash2D) 
 				clampi(int(round(next_pos.x)), 0, world.width - 1),
 				clampi(int(round(next_pos.y)), 0, world.height - 1)
 			)
-			var walkable: bool = world.is_walkable_cell(next_cell.x, next_cell.y)
-			var elev_ok: bool = world.can_step_elevation(cur_cell, next_cell)
+			var walkable: bool = _is_cell_passable_for_unit(u, next_cell.x, next_cell.y, world)
+			var dom_u: String = str(u.get("domain", "ground"))
+			var elev_ok: bool = (
+				true
+				if (dom_u == "naval" or dom_u == "sub" or dom_u == "air")
+				else world.can_step_elevation(cur_cell, next_cell)
+			)
 			if walkable and elev_ok:
 				u["pos"] = next_pos
 			else:
@@ -646,9 +914,11 @@ func step_movement(dt: float, world: WorldManager, spatial_hash: SpatialHash2D) 
 					clampi(int(round(slide_y.x)), 0, world.width - 1),
 					clampi(int(round(slide_y.y)), 0, world.height - 1)
 				)
-				if world.is_walkable_cell(sx_cell.x, sx_cell.y) and world.can_step_elevation(cur_cell, sx_cell):
+				var sx_elev: bool = true if (dom_u == "naval" or dom_u == "sub" or dom_u == "air") else world.can_step_elevation(cur_cell, sx_cell)
+				var sy_elev: bool = true if (dom_u == "naval" or dom_u == "sub" or dom_u == "air") else world.can_step_elevation(cur_cell, sy_cell)
+				if _is_cell_passable_for_unit(u, sx_cell.x, sx_cell.y, world) and sx_elev:
 					u["pos"] = slide_x
-				elif world.is_walkable_cell(sy_cell.x, sy_cell.y) and world.can_step_elevation(cur_cell, sy_cell):
+				elif _is_cell_passable_for_unit(u, sy_cell.x, sy_cell.y, world) and sy_elev:
 					u["pos"] = slide_y
 				else:
 					u["pos"] = Vector2(
@@ -667,10 +937,35 @@ func step_movement(dt: float, world: WorldManager, spatial_hash: SpatialHash2D) 
 		u["vel"] = final_vel
 
 
+func _is_cell_passable_for_unit(u: Dictionary, cx: int, cy: int, world: WorldManager) -> bool:
+	var dom: String = str(u.get("domain", "ground"))
+	if bool(u.get("amphibious", false)) or dom == "amphibious":
+		return world.is_amphibious_cell(cx, cy)
+	if dom == "naval" or dom == "sub":
+		return world.is_naval_cell(cx, cy)
+	if dom == "air":
+		return world.in_bounds(cx, cy)
+	return world.is_walkable_cell(cx, cy)
+
+
 func _assign_path_order(
 	u: Dictionary, dest: Vector2, world: WorldManager, is_attack_move: bool
 ) -> void:
-	var path: PackedVector2Array = world.find_path(u["pos"], dest)
+	var path: PackedVector2Array = PackedVector2Array()
+	var dom: String = str(u.get("domain", "ground"))
+	var amphib: bool = bool(u.get("amphibious", false)) or dom == "amphibious"
+	var pf: PathfindingManager = get_parent().get_node_or_null("PathfindingManager") as PathfindingManager if get_parent() != null else null
+	if pf != null and (dom == "naval" or dom == "sub" or amphib):
+		var pf_dom: PathfindingManager.Domain = PathfindingManager.Domain.AMPHIBIOUS
+		if dom == "sub":
+			pf_dom = PathfindingManager.Domain.SUBMERGED
+		elif dom == "naval":
+			pf_dom = PathfindingManager.Domain.NAVAL
+		path = pf.find_path(u["pos"], dest, pf_dom)
+	elif dom == "naval" or dom == "sub" or amphib:
+		path = PackedVector2Array([u["pos"], dest])
+	else:
+		path = world.find_path(u["pos"], dest)
 	u["path"] = path
 	u["path_index"] = 1 if path.size() > 1 else 0
 	u["move_goal"] = dest

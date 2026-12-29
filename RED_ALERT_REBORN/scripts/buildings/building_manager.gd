@@ -7,10 +7,16 @@ extends Node
 signal building_destroyed(building_id: int, center_pos: Vector2, faction: String)
 signal building_sold(building_id: int, refund: int, faction: String)
 signal building_captured(building_id: int, old_faction: String, new_faction: String, center_pos: Vector2)
+signal hq_packed(building_id: int, unit_id: int, faction: String)
+signal garrison_changed(building_id: int, occupant_count: int)
+signal wall_crushed(building_id: int, crusher_uid: int, center_pos: Vector2)
 
 const SELL_REFUND_RATIO: float = 0.50
 const REPAIR_HP_PER_SEC: float = 48.0
 const REPAIR_CREDIT_RATIO: float = 0.35
+const REPAIR_DEPOT_HP_PER_SEC: float = 42.0
+const REPAIR_DEPOT_COST_RATIO: float = 0.25
+const WALL_CRUSH_REACH: float = 1.65
 
 var _next_id: int = 1
 var _buildings: Array[Dictionary] = []
@@ -97,6 +103,21 @@ func spawn_building(
 		"build_progress": 1.0,
 		"build_unfold_rate": 1.0,
 		"anim_phase": 0.0,
+		"pack_to_unit": str(def.get("pack_to_unit", "")),
+		"is_wall": bool(def.get("is_wall", false)),
+		"is_gate": bool(def.get("is_gate", false)),
+		"gate_open": false,
+		"crushable_wall": bool(def.get("crushable_wall", false)),
+		"is_repair_depot": bool(def.get("is_repair_depot", false)),
+		"repair_radius": float(def.get("repair_radius", 3.2)),
+		"is_hospital": bool(def.get("is_hospital", false)),
+		"passive_heal_infantry": float(def.get("passive_heal_infantry", 0.0)),
+		"garrisonable": bool(def.get("garrisonable", false)),
+		"garrison_capacity": int(def.get("garrison_capacity", 0)),
+		"garrison_occupants": [],
+		"garrison_faction": "",
+		"garrison_cooldown": 0.0,
+		"survivor_count": int(def.get("survivor_count", 0)),
 		"world_ref": world,
 	}
 	_id_to_index[bid] = _buildings.size()
@@ -215,6 +236,21 @@ func can_place_structure(
 	return is_within_build_radius(origin, fp, faction_id)
 
 
+func can_place_structure_def(
+	origin: Vector2i, def: Dictionary, faction_id: String, world: WorldManager
+) -> bool:
+	if world == null or def.is_empty():
+		return false
+	var fp_arr: Array = def.get("footprint", [2, 2])
+	var fp := Vector2i(int(fp_arr[0]), int(fp_arr[1]))
+	if str(def.get("placement_domain", "land")) == "water":
+		var min_d: int = int(def.get("min_water_depth", 2))
+		if not world.is_water_placement_valid(origin, fp, min_d):
+			return false
+		return is_within_build_radius(origin, fp, faction_id)
+	return can_place_structure(origin, fp, faction_id, world)
+
+
 func get_spawn_cell_near(bid: int, world: WorldManager) -> Vector2i:
 	var b: Dictionary = get_building(bid)
 	if b.is_empty():
@@ -231,6 +267,24 @@ func get_spawn_cell_near(bid: int, world: WorldManager) -> Vector2i:
 				if world.is_walkable_cell(cx, cy):
 					return Vector2i(cx, cy)
 	return world.find_nearest_walkable(Vector2i(orig.x + fp.x, orig.y + fp.y))
+
+
+func get_naval_spawn_cell_near(bid: int, world: WorldManager) -> Vector2i:
+	var b: Dictionary = get_building(bid)
+	if b.is_empty() or world == null:
+		return Vector2i(1, 1)
+	var orig: Vector2i = b["origin"]
+	var fp: Vector2i = b["footprint"]
+	for ring in range(1, 7):
+		for dy in range(-ring, fp.y + ring):
+			for dx in range(-ring, fp.x + ring):
+				if dx >= 0 and dx < fp.x and dy >= 0 and dy < fp.y:
+					continue
+				var cx: int = orig.x + dx
+				var cy: int = orig.y + dy
+				if world.is_naval_cell(cx, cy):
+					return Vector2i(cx, cy)
+	return orig
 
 
 func set_rally_point(bid: int, dest: Vector2, world: WorldManager) -> void:
@@ -270,7 +324,7 @@ func get_production_speed_mult(faction_id: String) -> float:
 
 func get_tab_speed_mult(faction_id: String, tab: String) -> float:
 	var base: float = get_production_speed_mult(faction_id)
-	if tab == "infantry" or tab == "vehicle":
+	if tab == "infantry" or tab == "vehicle" or tab == "naval":
 		var fac_count: int = 0
 		for b in _buildings:
 			if b["alive"] and str(b["faction"]) == faction_id and str(b["produces"]) == tab:
@@ -315,40 +369,58 @@ func step_repairs(dt: float, resources: ResourceManager) -> void:
 				b["repairing"] = false
 
 
-func sell_building(bid: int, resources: ResourceManager) -> int:
+func sell_building(
+	bid: int,
+	resources: ResourceManager,
+	units: UnitManager = null,
+	world: WorldManager = null
+) -> int:
 	var b: Dictionary = get_building(bid)
 	if b.is_empty() or not b["alive"]:
 		return 0
 	var hp_ratio: float = clampf(float(b["hp"]) / maxf(1.0, float(b["max_hp"])), 0.25, 1.0)
 	var refund: int = int(round(float(b["cost"]) * SELL_REFUND_RATIO * hp_ratio))
 	var faction: String = str(b["faction"])
+	var w: WorldManager = world if world != null else b["world_ref"]
+	if units != null and w != null:
+		ungarrison_all(bid, units, w, 1.0)
 	b["hp"] = 0.0
 	b["alive"] = false
 	b["selected"] = false
 	b["repairing"] = false
-	var w: WorldManager = b["world_ref"]
 	if w != null:
 		w.set_building_footprint(b["origin"], b["footprint"], false)
+		if units != null:
+			_spawn_survivors(b, units, w)
 	if resources != null and refund > 0:
 		resources.add_credits(faction, refund)
 	building_sold.emit(bid, refund, faction)
 	return refund
 
 
-func apply_damage(bid: int, amount: float) -> bool:
+func apply_damage(
+	bid: int,
+	amount: float,
+	units: UnitManager = null,
+	world: WorldManager = null
+) -> bool:
 	var b: Dictionary = get_building(bid)
 	if b.is_empty() or not b["alive"]:
 		return false
 	b["hp"] = float(b["hp"]) - amount
 	b["hit_flash"] = 0.16
 	if float(b["hp"]) <= 0.0:
+		var w: WorldManager = world if world != null else b["world_ref"]
+		if units != null and w != null:
+			ungarrison_all(bid, units, w, 0.5)
 		b["hp"] = 0.0
 		b["alive"] = false
 		b["selected"] = false
 		b["repairing"] = false
-		var w: WorldManager = b["world_ref"]
 		if w != null:
 			w.set_building_footprint(b["origin"], b["footprint"], false)
+			if units != null:
+				_spawn_survivors(b, units, w)
 		building_destroyed.emit(bid, b["pos"], str(b["faction"]))
 		return true
 	return false
@@ -425,4 +497,262 @@ func step_visual_anims(dt: float) -> void:
 		if prog < 1.0:
 			b["build_progress"] = minf(1.0, prog + dt * float(b.get("build_unfold_rate", 1.0)))
 		b["anim_phase"] = fposmod(float(b.get("anim_phase", 0.0)) + dt, TAU * 16.0)
+
+
+func pack_hq_to_mcv(bid: int, units: UnitManager, world: WorldManager) -> int:
+	var b: Dictionary = get_building(bid)
+	if b.is_empty() or not b["alive"] or units == null or world == null:
+		return -1
+	var mcv_type: String = str(b.get("pack_to_unit", ""))
+	if mcv_type.is_empty():
+		return -1
+	var faction: String = str(b["faction"])
+	var hp_ratio: float = clampf(float(b["hp"]) / maxf(1.0, float(b["max_hp"])), 0.1, 1.0)
+	var center_cell := Vector2i(int(round(float(b["pos"].x))), int(round(float(b["pos"].y))))
+	b["hp"] = 0.0
+	b["alive"] = false
+	b["selected"] = false
+	b["repairing"] = false
+	world.set_building_footprint(b["origin"], b["footprint"], false)
+	var uid: int = units.spawn_unit(mcv_type, center_cell, faction)
+	if uid > 0:
+		var u: Dictionary = units.get_unit(uid)
+		if not u.is_empty():
+			u["hp"] = maxf(1.0, float(u["max_hp"]) * hp_ratio)
+			u["pos"] = b["pos"]
+			u["prev_pos"] = b["pos"]
+		hq_packed.emit(bid, uid, faction)
+	return uid
+
+
+func get_wall_autotile_mask(bid: int) -> int:
+	var b: Dictionary = get_building(bid)
+	if b.is_empty() or not b["alive"] or not bool(b.get("is_wall", false)):
+		return 0
+	var orig: Vector2i = b["origin"]
+	var mask: int = 0
+	for other in _buildings:
+		if not other["alive"] or not bool(other.get("is_wall", false)) or int(other["id"]) == bid:
+			continue
+		var oo: Vector2i = other["origin"]
+		if oo == orig + Vector2i(0, -1):
+			mask |= 1 # North
+		elif oo == orig + Vector2i(1, 0):
+			mask |= 2 # East
+		elif oo == orig + Vector2i(0, 1):
+			mask |= 4 # South
+		elif oo == orig + Vector2i(-1, 0):
+			mask |= 8 # West
+	return mask
+
+
+func set_gate_open(bid: int, is_open: bool) -> bool:
+	var b: Dictionary = get_building(bid)
+	if b.is_empty() or not b["alive"] or not bool(b.get("is_gate", false)):
+		return false
+	b["gate_open"] = is_open
+	var w: WorldManager = b["world_ref"]
+	if w != null:
+		w.set_building_footprint(b["origin"], b["footprint"], not is_open)
+	return true
+
+
+func toggle_gate(bid: int) -> bool:
+	var b: Dictionary = get_building(bid)
+	if b.is_empty() or not b["alive"] or not bool(b.get("is_gate", false)):
+		return false
+	return set_gate_open(bid, not bool(b.get("gate_open", false)))
+
+
+func try_crush_wall(uid: int, bid: int, units: UnitManager) -> bool:
+	if units == null:
+		return false
+	var u: Dictionary = units.get_unit(uid)
+	var b: Dictionary = get_building(bid)
+	if u.is_empty() or not u["alive"] or b.is_empty() or not b["alive"]:
+		return false
+	if not bool(u.get("crush_capable", false)) or not bool(b.get("crushable_wall", false)):
+		return false
+	if str(u["faction"]) == str(b["faction"]):
+		return false
+	if (u["pos"] as Vector2).distance_to(b["pos"]) > WALL_CRUSH_REACH:
+		return false
+	b["hp"] = 0.0
+	b["alive"] = false
+	b["selected"] = false
+	var w: WorldManager = b["world_ref"]
+	if w != null:
+		w.set_building_footprint(b["origin"], b["footprint"], false)
+	wall_crushed.emit(bid, uid, b["pos"])
+	building_destroyed.emit(bid, b["pos"], str(b["faction"]))
+	return true
+
+
+func garrison_unit(bid: int, uid: int, units: UnitManager) -> bool:
+	if units == null:
+		return false
+	var b: Dictionary = get_building(bid)
+	var u: Dictionary = units.get_unit(uid)
+	if b.is_empty() or not b["alive"] or u.is_empty() or not u["alive"]:
+		return false
+	if not bool(b.get("garrisonable", false)):
+		return false
+	if str(u["category"]) != "infantry" or int(u.get("garrisoned_in", -1)) >= 0:
+		return false
+	var occ: Array = b["garrison_occupants"]
+	var cap: int = int(b.get("garrison_capacity", 0))
+	if occ.size() >= cap:
+		return false
+	var u_fac: String = str(u["faction"])
+	var g_fac: String = str(b.get("garrison_faction", ""))
+	if not occ.is_empty() and g_fac != u_fac:
+		return false
+	if (u["pos"] as Vector2).distance_to(b["pos"]) > float(maxi((b["footprint"] as Vector2i).x, 2)) + 1.8:
+		return false
+	occ.append({
+		"uid": uid,
+		"weapon_id": str(u.get("weapon_id", "")),
+		"faction": u_fac,
+	})
+	b["garrison_faction"] = u_fac
+	u["garrisoned_in"] = bid
+	u["selected"] = false
+	u["state"] = "idle"
+	u["vel"] = Vector2.ZERO
+	u["path"] = PackedVector2Array()
+	u["pos"] = b["pos"]
+	u["prev_pos"] = b["pos"]
+	garrison_changed.emit(bid, occ.size())
+	return true
+
+
+func ungarrison_all(bid: int, units: UnitManager, world: WorldManager, hp_mult: float = 1.0) -> int:
+	var b: Dictionary = get_building(bid)
+	if b.is_empty() or units == null or world == null:
+		return 0
+	var occ: Array = b.get("garrison_occupants", [])
+	var released: int = 0
+	for entry in occ:
+		var uid: int = int(entry.get("uid", -1))
+		var u: Dictionary = units.get_unit(uid)
+		if u.is_empty() or not u["alive"]:
+			continue
+		var cell: Vector2i = get_spawn_cell_near(bid, world)
+		var pos := Vector2(float(cell.x), float(cell.y))
+		u["garrisoned_in"] = -1
+		u["pos"] = pos
+		u["prev_pos"] = pos
+		if hp_mult < 0.999:
+			u["hp"] = maxf(1.0, float(u["hp"]) * hp_mult)
+		released += 1
+	occ.clear()
+	b["garrison_faction"] = ""
+	garrison_changed.emit(bid, 0)
+	return released
+
+
+func clear_garrison(bid: int, units: UnitManager, world: WorldManager, damage: float = 65.0) -> int:
+	var b: Dictionary = get_building(bid)
+	if b.is_empty() or units == null or world == null:
+		return 0
+	var occ: Array = b.get("garrison_occupants", [])
+	if occ.is_empty():
+		return 0
+	var affected: int = 0
+	var snapshot: Array = occ.duplicate()
+	occ.clear()
+	b["garrison_faction"] = ""
+	for entry in snapshot:
+		var uid: int = int(entry.get("uid", -1))
+		var u: Dictionary = units.get_unit(uid)
+		if u.is_empty() or not u["alive"]:
+			continue
+		var cell: Vector2i = get_spawn_cell_near(bid, world)
+		var pos := Vector2(float(cell.x), float(cell.y))
+		u["garrisoned_in"] = -1
+		u["pos"] = pos
+		u["prev_pos"] = pos
+		units.apply_damage(uid, damage, false)
+		affected += 1
+	garrison_changed.emit(bid, 0)
+	return affected
+
+
+func step_repair_depots(
+	dt: float, units: UnitManager, resources: ResourceManager, effects: EffectManager = null
+) -> int:
+	if units == null or resources == null:
+		return 0
+	var healed_units: int = 0
+	for b in _buildings:
+		if not b["alive"] or not bool(b.get("is_repair_depot", false)):
+			continue
+		if float(b.get("emp_timer", 0.0)) > 0.0:
+			continue
+		var fac: String = str(b["faction"])
+		var rad: float = float(b.get("repair_radius", 3.2))
+		var rad_sq: float = rad * rad
+		var spd_mult: float = get_production_speed_mult(fac)
+		var b_pos: Vector2 = b["pos"]
+		for u in units.get_all_units():
+			if not u["alive"] or str(u["faction"]) != fac or str(u["category"]) != "vehicle":
+				continue
+			if float(u["hp"]) >= float(u["max_hp"]) - 0.5:
+				continue
+			if b_pos.distance_squared_to(u["pos"]) > rad_sq:
+				continue
+			var heal: float = minf(
+				float(u["max_hp"]) - float(u["hp"]),
+				REPAIR_DEPOT_HP_PER_SEC * spd_mult * dt
+			)
+			var cred_need: int = maxi(1, int(ceil(heal * REPAIR_DEPOT_COST_RATIO)))
+			if resources.spend_credits(fac, cred_need):
+				u["hp"] = minf(float(u["max_hp"]), float(u["hp"]) + heal)
+				healed_units += 1
+				if effects != null:
+					effects.spawn_heal_pulse(u["pos"])
+	return healed_units
+
+
+func step_tech_hospitals(dt: float, units: UnitManager) -> int:
+	if units == null:
+		return 0
+	var heal_rates: Dictionary = {}
+	for b in _buildings:
+		if not b["alive"] or not bool(b.get("is_hospital", false)):
+			continue
+		var fac: String = str(b["faction"])
+		if fac.is_empty() or fac == "neutral":
+			continue
+		heal_rates[fac] = float(heal_rates.get(fac, 0.0)) + float(b.get("passive_heal_infantry", 6.0))
+	if heal_rates.is_empty():
+		return 0
+	var healed_count: int = 0
+	for u in units.get_all_units():
+		if not u["alive"] or str(u["category"]) != "infantry":
+			continue
+		var u_fac: String = str(u["faction"])
+		if not heal_rates.has(u_fac):
+			continue
+		if float(u["hp"]) < float(u["max_hp"]) - 0.1:
+			u["hp"] = minf(float(u["max_hp"]), float(u["hp"]) + float(heal_rates[u_fac]) * dt)
+			healed_count += 1
+	return healed_count
+
+
+func _spawn_survivors(b: Dictionary, units: UnitManager, world: WorldManager) -> int:
+	var count: int = int(b.get("survivor_count", 0))
+	if count <= 0:
+		return 0
+	var fac: String = str(b["faction"])
+	if fac != "aegis_alliance" and fac != "iron_pact":
+		return 0
+	var inf_type: String = "aegis_striker" if fac == "aegis_alliance" else "iron_conscript"
+	var spawned: int = 0
+	for _i in range(count):
+		var cell: Vector2i = get_spawn_cell_near(int(b["id"]), world)
+		if units.spawn_unit(inf_type, cell, fac) > 0:
+			spawned += 1
+	return spawned
+
 

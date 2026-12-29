@@ -48,6 +48,15 @@ const MAP_CATALOG: Array[Dictionary] = [
 		"description": "Massive dual-river island theater with 4 bridge lanes and 8 ore fields.",
 		"path": "res://data/maps/stormwake_theater_192.json",
 	},
+	{
+		"id": "iron_strait_192",
+		"short_name": "Iron Strait 192",
+		"title": "Iron Strait (Naval 192)",
+		"size_label": "192×192",
+		"biome": "Tropical Straits",
+		"description": "Separated islands with deep naval straits, 4 destructible bridges, and 5 ore fields.",
+		"path": "res://data/maps/iron_strait_192.json",
+	},
 ]
 
 var factions: Dictionary = {}

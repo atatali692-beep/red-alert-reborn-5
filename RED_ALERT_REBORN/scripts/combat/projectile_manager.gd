@@ -1,13 +1,17 @@
 class_name ProjectileManager
 extends Node
-## Lightweight pooled projectile simulation resolving direct hits, SpatialHash2D
-## splash damage via DataRegistry Verses armor multipliers, and kill XP awards.
+## Scaled pooled projectile simulation (512 slots) supporting parabolic ballistic
+## arcs, homing missiles with smoke trails, chained energy beams, friendly heal
+## beams, status effects (EMP, burn, slow, heal), SpatialHash2D splash, and XP.
 
-const MAX_PROJECTILES: int = 256
+const MAX_PROJECTILES: int = 512
 const BUILDING_KILL_XP: int = 150
+const MISSILE_TRAIL_INTERVAL: float = 0.08
 
 var _pool: Array[Dictionary] = []
 var _splash_candidates: Array[int] = []
+var _chain_candidates: Array[int] = []
+var _chain_visited: Dictionary = {}
 
 
 func _ready() -> void:
@@ -16,6 +20,7 @@ func _ready() -> void:
 		_pool.append({
 			"active": false,
 			"pos": Vector2.ZERO,
+			"prev_pos": Vector2.ZERO,
 			"start_pos": Vector2.ZERO,
 			"target_pos": Vector2.ZERO,
 			"target_kind": "",
@@ -33,6 +38,11 @@ func _ready() -> void:
 			"arc_height": 0.0,
 			"z_height": 0.0,
 			"homing": false,
+			"trail_timer": 0.0,
+			"chain_count": 0,
+			"chain_range": 0.0,
+			"chain_falloff": 0.65,
+			"target_friendly": false,
 			"status_effect": "",
 			"status_duration": 0.0,
 			"status_dps": 0.0,
@@ -46,6 +56,14 @@ func clear() -> void:
 
 func get_pool() -> Array[Dictionary]:
 	return _pool
+
+
+func get_active_count() -> int:
+	var c: int = 0
+	for p in _pool:
+		if bool(p["active"]):
+			c += 1
+	return c
 
 
 func spawn(
@@ -65,6 +83,7 @@ func spawn(
 		var dist: float = start_pos.distance_to(target_pos)
 		p["active"] = true
 		p["start_pos"] = start_pos
+		p["prev_pos"] = start_pos
 		p["pos"] = start_pos
 		p["target_pos"] = target_pos
 		p["target_kind"] = target_kind
@@ -82,6 +101,11 @@ func spawn(
 		p["arc_height"] = maxf(0.0, float(weapon.get("arc_height", 0.0)))
 		p["z_height"] = 0.0
 		p["homing"] = bool(weapon.get("homing", false))
+		p["trail_timer"] = 0.0
+		p["chain_count"] = maxi(0, int(weapon.get("chain_count", 0)))
+		p["chain_range"] = maxf(0.0, float(weapon.get("chain_range", 0.0)))
+		p["chain_falloff"] = clampf(float(weapon.get("chain_falloff", 0.65)), 0.25, 1.0)
+		p["target_friendly"] = bool(weapon.get("target_friendly", false))
 		p["status_effect"] = str(weapon.get("status_effect", ""))
 		p["status_duration"] = float(weapon.get("status_duration", 0.0))
 		p["status_dps"] = float(weapon.get("status_dps", 0.0))
@@ -93,11 +117,13 @@ func step(
 	units: UnitManager,
 	buildings: BuildingManager,
 	effects: EffectManager,
-	spatial_hash: SpatialHash2D = null
+	spatial_hash: SpatialHash2D = null,
+	world_ref: WorldManager = null
 ) -> void:
 	for p in _pool:
 		if not bool(p["active"]):
 			continue
+		p["prev_pos"] = p["pos"]
 		if bool(p.get("homing", false)):
 			var tk: String = str(p["target_kind"])
 			var tid: int = int(p["target_id"])
@@ -114,8 +140,17 @@ func step(
 		p["pos"] = (p["start_pos"] as Vector2).lerp(p["target_pos"], t)
 		var arc_h: float = float(p.get("arc_height", 0.0))
 		p["z_height"] = 4.0 * arc_h * t * (1.0 - t)
+		var ptype_s: String = str(p.get("projectile_type", ""))
+		if (bool(p.get("homing", false)) or ptype_s == "torpedo") and effects != null:
+			p["trail_timer"] = float(p.get("trail_timer", 0.0)) + dt
+			if float(p["trail_timer"]) >= MISSILE_TRAIL_INTERVAL:
+				p["trail_timer"] = 0.0
+				if ptype_s == "torpedo":
+					effects.spawn_water_wake(p["pos"], 0.65)
+				else:
+					effects.spawn_missile_trail(p["pos"])
 		if t >= 1.0:
-			_detonate(p, units, buildings, effects, spatial_hash)
+			_detonate(p, units, buildings, effects, spatial_hash, world_ref)
 			p["active"] = false
 
 
@@ -124,7 +159,8 @@ func _detonate(
 	units: UnitManager,
 	buildings: BuildingManager,
 	effects: EffectManager,
-	spatial_hash: SpatialHash2D
+	spatial_hash: SpatialHash2D,
+	world_ref: WorldManager = null
 ) -> void:
 	var reg: Node = Services.data_registry(self)
 	if reg == null:
@@ -137,19 +173,35 @@ func _detonate(
 	var attacker_faction: String = str(p["faction"])
 	var owner_id: int = int(p["owner_unit_id"])
 	var dmg_mult: float = float(p["damage_mult"])
+	var s_effect: String = str(p.get("status_effect", ""))
+	var s_dur: float = float(p.get("status_duration", 0.0))
+	var s_dps: float = float(p.get("status_dps", 0.0))
+
+	# Friendly support / heal beam branch
+	if bool(p.get("target_friendly", false)):
+		var f_id: int = int(p["target_id"])
+		if str(p["target_kind"]) == "unit":
+			var fu: Dictionary = units.get_unit(f_id)
+			if not fu.is_empty() and fu["alive"] and str(fu["faction"]) == attacker_faction:
+				if not s_effect.is_empty() and s_dur > 0.0:
+					units.apply_status_effect(f_id, s_effect, s_dur, s_dps)
+				if effects != null:
+					effects.spawn_beam(p["start_pos"], fu["pos"], p["color"], 0.28, 2.6)
+					effects.spawn_heal_pulse(fu["pos"])
+		return
 
 	if ptype == "tracer":
 		effects.spawn_spark(impact_pos, p["color"])
+	elif ptype == "chain_beam" or ptype == "arc_lance":
+		effects.spawn_beam(p["start_pos"], impact_pos, p["color"], 0.28, 3.4)
+		effects.spawn_explosion(impact_pos, 0.65, p["color"])
 	else:
-		var escale: float = 0.65 if ptype == "arc_lance" else (0.55 if ptype == "rail_bolt" else 0.9)
+		var escale: float = 0.55 if ptype == "rail_bolt" else 0.9
 		effects.spawn_explosion(impact_pos, escale, p["color"])
 	if splash >= 0.80:
 		effects.spawn_crater(impact_pos, 0.72)
 
 	var prone_mult: float = float(warhead.get("prone_mult", 0.55))
-	var s_effect: String = str(p.get("status_effect", ""))
-	var s_dur: float = float(p.get("status_duration", 0.0))
-	var s_dps: float = float(p.get("status_dps", 0.0))
 
 	if splash > 0.05:
 		_apply_splash_units(
@@ -170,7 +222,9 @@ func _detonate(
 				) * dmg_mult
 				if s_effect == "emp" and s_dur > 0.0:
 					buildings.apply_emp(int(b["id"]), s_dur)
-				if buildings.apply_damage(int(b["id"]), dmg_b) and owner_id > 0:
+				if bool(warhead.get("clear_garrison", false)):
+					buildings.clear_garrison(int(b["id"]), units, b.get("world_ref", null), 65.0)
+				if buildings.apply_damage(int(b["id"]), dmg_b, units, b.get("world_ref", null)) and owner_id > 0:
 					units.award_xp(owner_id, BUILDING_KILL_XP)
 	else:
 		var t_kind: String = str(p["target_kind"])
@@ -196,8 +250,105 @@ func _detonate(
 				) * dmg_mult
 				if s_effect == "emp" and s_dur > 0.0:
 					buildings.apply_emp(t_id, s_dur)
-				if buildings.apply_damage(t_id, dmg_bd) and owner_id > 0:
+				if bool(warhead.get("clear_garrison", false)):
+					buildings.clear_garrison(t_id, units, tb.get("world_ref", null), 75.0)
+				if buildings.apply_damage(t_id, dmg_bd, units, tb.get("world_ref", null)) and owner_id > 0:
 					units.award_xp(owner_id, BUILDING_KILL_XP)
+
+	if world_ref != null and (splash > 0.05 or float(warhead.get("bridge_damage_mult", 0.0)) > 0.0):
+		var wh_id: String = str(p["warhead_id"])
+		var b_mult: float = float(warhead.get("bridge_damage_mult", 0.0))
+		if b_mult <= 0.0 and (wh_id == "artillery_he" or wh_id == "heavy_he" or wh_id == "incendiary_warhead"):
+			b_mult = 1.0
+		if b_mult > 0.0:
+			var rad_i: int = int(ceil(maxf(0.5, splash)))
+			var cx0: int = int(round(impact_pos.x))
+			var cy0: int = int(round(impact_pos.y))
+			var base_b_dmg: float = float(reg.call("compute_damage", weapon_id, "building", 0.0)) * dmg_mult * b_mult
+			for oy in range(-rad_i, rad_i + 1):
+				for ox in range(-rad_i, rad_i + 1):
+					var bcx: int = cx0 + ox
+					var bcy: int = cy0 + oy
+					if world_ref.get_terrain(bcx, bcy) != WorldManager.TerrainType.BRIDGE:
+						continue
+					var d_cell: float = impact_pos.distance_to(Vector2(float(bcx), float(bcy)))
+					if d_cell <= maxf(0.85, splash + 0.35):
+						if world_ref.damage_bridge_cell(bcx, bcy, base_b_dmg):
+							units.handle_bridge_collapsed(Vector2i(bcx, bcy))
+
+	# Chained energy beam bounces across nearby unvisited enemy units
+	var chain_count: int = int(p.get("chain_count", 0))
+	var chain_range: float = float(p.get("chain_range", 0.0))
+	if chain_count > 0 and chain_range > 0.1:
+		_apply_chain_arcs(p, impact_pos, prone_mult, reg, units, effects, spatial_hash)
+
+
+func _apply_chain_arcs(
+	p: Dictionary,
+	start_pos: Vector2,
+	prone_mult: float,
+	reg: Node,
+	units: UnitManager,
+	effects: EffectManager,
+	spatial_hash: SpatialHash2D
+) -> void:
+	var max_hops: int = int(p.get("chain_count", 0))
+	var chain_range: float = float(p.get("chain_range", 0.0))
+	var falloff: float = float(p.get("chain_falloff", 0.65))
+	var weapon_id: String = str(p["weapon_id"])
+	var attacker_faction: String = str(p["faction"])
+	var owner_id: int = int(p["owner_unit_id"])
+	var base_mult: float = float(p["damage_mult"])
+	var s_effect: String = str(p.get("status_effect", ""))
+	var s_dur: float = float(p.get("status_duration", 0.0))
+	var s_dps: float = float(p.get("status_dps", 0.0))
+	_chain_visited.clear()
+	if str(p["target_kind"]) == "unit" and int(p["target_id"]) >= 0:
+		_chain_visited[int(p["target_id"])] = true
+	var cur_pos: Vector2 = start_pos
+	var hop_mult: float = base_mult
+	var range_sq: float = chain_range * chain_range
+	for _hop in range(max_hops):
+		hop_mult *= falloff
+		var next_id: int = -1
+		var best_d2: float = range_sq
+		var next_pos := Vector2.ZERO
+		if spatial_hash != null:
+			spatial_hash.query_radius(cur_pos, chain_range, _chain_candidates)
+			for cid in _chain_candidates:
+				if _chain_visited.has(cid):
+					continue
+				var cand: Dictionary = units.get_unit(cid)
+				if cand.is_empty() or not cand["alive"] or str(cand["faction"]) == attacker_faction:
+					continue
+				var d2: float = cur_pos.distance_squared_to(cand["pos"])
+				if d2 <= best_d2:
+					best_d2 = d2
+					next_id = cid
+					next_pos = cand["pos"]
+		else:
+			for u in units.get_all_units():
+				var uid: int = int(u["id"])
+				if not u["alive"] or str(u["faction"]) == attacker_faction or _chain_visited.has(uid):
+					continue
+				var d2_fb: float = cur_pos.distance_squared_to(u["pos"])
+				if d2_fb <= best_d2:
+					best_d2 = d2_fb
+					next_id = uid
+					next_pos = u["pos"]
+		if next_id < 0:
+			break
+		_chain_visited[next_id] = true
+		var target_u: Dictionary = units.get_unit(next_id)
+		var dmg_c: float = float(reg.call("compute_damage", weapon_id, str(target_u["armor"]), 0.0)) * hop_mult
+		if not s_effect.is_empty() and s_dur > 0.0:
+			units.apply_status_effect(next_id, s_effect, s_dur * falloff, s_dps)
+		if units.apply_damage(next_id, dmg_c, true, prone_mult) and owner_id > 0:
+			units.award_xp(owner_id, int(target_u.get("xp_value", 50)))
+		if effects != null:
+			effects.spawn_beam(cur_pos, next_pos, p["color"], 0.26, 2.2)
+			effects.spawn_spark(next_pos, p["color"])
+		cur_pos = next_pos
 
 
 func _apply_splash_units(

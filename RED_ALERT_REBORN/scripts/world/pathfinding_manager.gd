@@ -67,6 +67,14 @@ func invalidate_cell(cell: Vector2i) -> void:
 	_amphib_astar.set_point_solid(cell, not _world.is_amphibious_cell(cell.x, cell.y))
 
 
+func on_bridge_state_changed(cell: Vector2i, _intact: bool) -> void:
+	if _world == null:
+		return
+	invalidate_cell(cell)
+	_recompute_all_chunk_summaries()
+	_rebuild_abstract_graph()
+
+
 func invalidate_chunk(chx: int, chy: int) -> void:
 	if chx < 0 or chy < 0 or chx >= _chunks_x or chy >= _chunks_y:
 		return

@@ -200,7 +200,7 @@ func _test_tank_crush(
 
 func _test_death_decals(effects: EffectManager) -> void:
 	effects.clear()
-	for i in range(60):
+	for i in range(EffectManager.MAX_DEATH_DECALS + 12):
 		effects.spawn_death_decal(Vector2(float(i % 10), 20.0), i % 8, i % 2 == 0, i % 3 == 0)
 	_assert_true(
 		effects.get_death_decals().size() == EffectManager.MAX_DEATH_DECALS,
@@ -321,7 +321,7 @@ func _test_damage_vfx_and_craters(
 		effects.get_craters().size() >= 1,
 		"Heavy HE splash spawns persistent ground crater decal"
 	)
-	for c in range(60):
+	for c in range(EffectManager.MAX_CRATERS + 12):
 		effects.spawn_crater(Vector2(float(c % 8), 21.0), 0.7)
 	_assert_true(
 		effects.get_craters().size() == EffectManager.MAX_CRATERS,

@@ -39,6 +39,7 @@ const ORE_GEMS: int = 2
 
 const FLAG_DESTRUCTIBLE_BRIDGE: int = 1
 const FLAG_NAVAL_CLEAR: int = 2
+const BRIDGE_MAX_HP: float = 450.0
 
 const TERRAIN_NAME_MAP: Dictionary = {
 	"grass": TerrainType.GRASS,
@@ -80,6 +81,7 @@ var gem_cells: Array[Vector2i] = []
 var astar: AStarGrid2D = AStarGrid2D.new()
 var _ore_cell_set: Dictionary = {}
 var _gem_cell_set: Dictionary = {}
+var _bridge_hp: Dictionary = {}
 
 
 func build_stage1_map(p_width: int = 32, p_height: int = 32) -> void:
@@ -251,6 +253,28 @@ func is_amphibious_cell(cx: int, cy: int) -> bool:
 	return terrain[idx] != TerrainType.CLIFF
 
 
+func get_bridge_hp(cx: int, cy: int) -> float:
+	if not in_bounds(cx, cy):
+		return 0.0
+	if get_terrain(cx, cy) != TerrainType.BRIDGE:
+		return 0.0
+	return float(_bridge_hp.get(Vector2i(cx, cy), BRIDGE_MAX_HP))
+
+
+func damage_bridge_cell(cx: int, cy: int, amount: float) -> bool:
+	if not in_bounds(cx, cy) or amount <= 0.0:
+		return false
+	if get_terrain(cx, cy) != TerrainType.BRIDGE:
+		return false
+	var key := Vector2i(cx, cy)
+	var hp_left: float = float(_bridge_hp.get(key, BRIDGE_MAX_HP)) - amount
+	if hp_left <= 0.0:
+		_bridge_hp[key] = 0.0
+		return destroy_bridge_cell(cx, cy)
+	_bridge_hp[key] = hp_left
+	return false
+
+
 func destroy_bridge_cell(cx: int, cy: int) -> bool:
 	if not in_bounds(cx, cy):
 		return false
@@ -258,6 +282,7 @@ func destroy_bridge_cell(cx: int, cy: int) -> bool:
 	if terrain[idx] != TerrainType.BRIDGE:
 		return false
 	terrain[idx] = TerrainType.WATER
+	_bridge_hp[Vector2i(cx, cy)] = 0.0
 	cell_flags[idx] |= FLAG_DESTRUCTIBLE_BRIDGE
 	water_depth[idx] = maxi(int(water_depth[idx]), 1)
 	_update_cell_buildability(cx, cy)
@@ -276,6 +301,7 @@ func repair_bridge_cell(cx: int, cy: int) -> bool:
 	if (int(cell_flags[idx]) & FLAG_DESTRUCTIBLE_BRIDGE) == 0:
 		return false
 	terrain[idx] = TerrainType.BRIDGE
+	_bridge_hp[Vector2i(cx, cy)] = BRIDGE_MAX_HP
 	_update_cell_buildability(cx, cy)
 	astar.set_point_solid(Vector2i(cx, cy), blocked_buildings[idx] > 0)
 	_mark_chunk_dirty_for_cell(cx, cy)
@@ -353,6 +379,25 @@ func can_place_building(origin: Vector2i, size: Vector2i) -> bool:
 			if not is_cell_buildable(tx, ty):
 				return false
 			if get_elevation(tx, ty) != ref_elev:
+				return false
+	return true
+
+
+func is_water_placement_valid(origin: Vector2i, size: Vector2i, min_depth: int = 2) -> bool:
+	if size.x <= 0 or size.y <= 0:
+		return false
+	for dy in range(size.y):
+		for dx in range(size.x):
+			var tx: int = origin.x + dx
+			var ty: int = origin.y + dy
+			if not in_bounds(tx, ty):
+				return false
+			var idx: int = ty * width + tx
+			if blocked_buildings[idx] > 0:
+				return false
+			if terrain[idx] != TerrainType.WATER:
+				return false
+			if int(water_depth[idx]) < min_depth:
 				return false
 	return true
 
@@ -561,6 +606,7 @@ func _allocate_layers() -> void:
 	_ore_cell_set.clear()
 	gem_cells.clear()
 	_gem_cell_set.clear()
+	_bridge_hp.clear()
 
 	chunks_x = int(ceil(float(width) / float(CHUNK_SIZE)))
 	chunks_y = int(ceil(float(height) / float(CHUNK_SIZE)))
@@ -784,6 +830,7 @@ func _recompute_world_derived_layers() -> void:
 			_update_cell_buildability(x, y)
 			if t == TerrainType.BRIDGE:
 				cell_flags[idx] |= FLAG_DESTRUCTIBLE_BRIDGE
+				_bridge_hp[Vector2i(x, y)] = BRIDGE_MAX_HP
 			if t == TerrainType.WATER:
 				if sm != 0:
 					water_depth[idx] = 1

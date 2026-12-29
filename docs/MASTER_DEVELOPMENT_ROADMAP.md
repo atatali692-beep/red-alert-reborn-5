@@ -1,6 +1,6 @@
 # RED ALERT REBORN — Master Development Roadmap
 
-**Current Code Version:** `0.18.0-stage18` (Last Updated: `2026-12-29` — **ACTIVE: Stage 18 Audio Completion · Stage 19 NOT started**).  
+**Current Code Version:** `0.19.0-stage19` (Last Updated: `2026-12-29` — **Stage 19 Implemented & Locally Verified in Godot 4.8 · Stage 20 NOT started**).  
 **Starting Baseline:** `0.9.0-stage9` (clean-room Stage 1–9 vertical slice; Stage 1–7 passed GitHub Actions CI Run `52561785709`, `e7dcb48a34`).  
 **Target State:** Full, polished, Android-first, massive-world RTS inspired by the strategic depth and craftsmanship of *Red Alert 2 / Yuri's Revenge* with **original IP** (**Aegis Alliance** vs **Iron Pact**, extensible to a 3rd expansion faction).  
 **Stage Philosophy:** **35 total stages** (**26 post-Stage-9 stages**, Stages 10–35) organized across **7 major milestones (Phases A–G)**.  
@@ -15,7 +15,7 @@
 | :--- | :---: | :--- | :--- |
 | **Phase A — Baseline Stabilization & Bug Fixes** | Stages 10–11 | **IMPLEMENTED (Static-Verified; CI Pending)** | Verify CI/device baseline; fix core bugs; `CommandBus`, subfactions, cameos, lobby, symmetric roster |
 | **Phase B — Massive World & Scalable Engine** | Stages 12–15 | **IMPLEMENTED (Static-Verified; CI Pending)** | `WorldMap v2`, chunked rendering/water shader, minimap bitmap/dirty-rect fog, HPA* + flow-field |
-| **Phase C — Core Content, Audio & Polish** | Stages 16–19 | **IN PROGRESS — Stages 16–17 Done · Stage 18 Partial (16/27 OGGs)** | Split hull/turret + anims (done), 5 biomes/weather (done), Audio/EVA (13 SFX + 3 Music done; **11 EVA missing**), Stage 19 NOT started |
+| **Phase C — Core Content, Audio & Polish** | Stages 16–19 | **IMPLEMENTED (Stages 16–18 CI-verified · Stage 19 locally verified in Godot 4.8)** | Split hull/turret, 5 biomes/weather, Audio/EVA (27/27 OGGs), Full Ground Rosters (`28` units, `23` blds, `26` weapons, `51` cameos) |
 | **Phase D — Multi-Domain Warfare (Air & Naval)** | Stages 20–22 | Partial foundation (Stage 20 Oil Derrick/Engineer) | Naval warfare, aircraft/airbases/AA, destructible bridges, amphibious ops, garrison/walls/MCV |
 | **Phase E — Intelligence, Endgame & AI** | Stages 23–25 | Partial foundation (Stage 23 Gems) | Economy boosters/gems/oil, superweapons & abilities, true non-cheating strategic AI |
 | **Phase F — Product Shell, Campaign & Skirmish** | Stages 26–31 | Partial foundations (Stages 26–27) | Main menu/lobby/HUD overhaul, save/load, mission/trigger engine, dual campaigns, global theater link, RMG |
@@ -123,7 +123,7 @@
 - **Complexity / Risk:** Medium / Low.
 
 #### Stage 19 — Full Aegis & Iron Pact Ground Rosters + Ballistic Weapons
-- **Status (`2026-12-29`):** **NOT STARTED (Blocked until Stage 18 sign-off)**
+- **Status (`2026-12-29`):** **IMPLEMENTED & LOCALLY VERIFIED (Godot 4.8 Stable `51/51`, `gdlint` PASS, `validate_assets` PASS; remote CI pending push)** — see `docs/STAGE19_REPORT.md`.
 - **Action:** **New content + combat upgrades** (see `GAME_CONTENT_CATALOG.md`).
 - **Deliverables:** Make **Iron Pact fully playable** (`buildable: true`, real Harvester, Power, Barracks, Refinery, Factory, Radar, Tech Lab, Defenses). Ship core ground rosters (Rifle, AT, AA, Engineer, Scout, Light/IFV, MBT, Heavy Tank, Artillery, Mobile AA, MCV, Transport) for **both factions**. Upgrade `ProjectileManager` with **parabolic ballistic arcs**, **homing missiles**, **chained beams**, **status effects (EMP/burn/slow/heal)**, `fire_on_move`, `min_range`, and priority-tiered VFX pooling (`512+` scaled budget).
 - **Dependencies:** Stage 15, 16, 18.
@@ -135,6 +135,7 @@
 ### Phase D — Multi-Domain Warfare, Bridges & Base Mechanics
 
 #### Stage 20 — Base Expansion (MCV), Walls, Garrisoning, Capture & Repair Depot
+- **Status (`2026-12-29`):** **IMPLEMENTED & LOCALLY VERIFIED (Godot 4.8 Stable `42/42`, `gdlint` PASS, `validate_assets` PASS; remote CI pending push)** — see `docs/STAGE20_REPORT.md`.
 - **Action:** **New gameplay systems**.
 - **Deliverables:** MCV deploy/pack-unpack, Concrete Walls & Gates (auto-tile blocking + crush rules), Repair Depot (auto-heals vehicles for credits) & Medic/Hospital healing, Engineer building capture / instant repair / enemy sabotage, **Garrisonable civilian structures** (multi-slot infantry firepoints + garrison-clear warheads), sell/destroy infantry survivors, neutral capturable techs (`Oil Derrick`, `Tech Hospital`, `Tech Radar`).
 - **Dependencies:** Stage 17, 19.
@@ -142,6 +143,7 @@
 - **Complexity / Risk:** High / Medium.
 
 #### Stage 21 — Destructible Bridges & Naval Warfare System
+- **Status (`2026-12-29`):** **IMPLEMENTED & LOCALLY VERIFIED (Godot 4.8 Stable `36/36`, `gdlint` PASS, `validate_assets` PASS; remote CI pending push)** — see `docs/STAGE21_REPORT.md`.
 - **Action:** **New domain**.
 - **Deliverables:** Coastal `Water=yes` Shipyard placement, naval unit depth/clearance checks, **Ships & Submarines** (Gunboat, Destroyer, AA Cruiser, Missile Dreadnought, Torpedo Sub, Amphibious Hovercraft, Carrier/Drone concept) for both factions, **torpedoes** with water wakes, **stealth sub detection & anti-sub depth charges**, coastal defenses, **destructible bridges** (trapping/sinking units + repair hut + Engineer restoration), naval AI basics.
 - **Dependencies:** Stage 15, 19, 20.
@@ -263,6 +265,6 @@
 ## Stage Summary & Realistic Scope Assessment
 
 - **Total Roadmap Stages:** **35 stages** (Stages 1–9 historical slice + **26 roadmap stages**, Stages 10 through 35).
-- **Implemented in Code & Locally Static-Verified (`2026-12-29`):** **Stages 10–17** (`0.17.0-stage17`) + **Stage 18 Partial** (`0.18.0-stage18`: bus layout, `AudioManager`, `13/13` real SFX OGGs + `3/3` real music stem OGGs = `0.553 MB`). **11/11 EVA voice OGGs remain missing (`missing_tts_required`)**; live Godot 4.8 runtime runs, screenshots, and physical Android profiling remain **pending/unverified**.
-- **Remaining Roadmap:** Finishing **Stage 18** (11 EVA voice OGGs + Godot runtime test), then **17 stages** (**19 through 35**).
-- **Current Gate:** **Stage 18 — Full Audio System** (do **NOT** start Stage 19 until Stage 18 EVA audio & sign-off are decided).
+- **Implemented & Verified (`2026-12-29`):** **Stages 1–18** (`VERIFIED` in GitHub Actions Run `52595335589`, `fcefa73c8f`) + **Stages 19–21** (`0.21.0-stage21`, locally verified across all 19 Godot 4.8 suites `575/575` + `gdlint` + `validate_assets.py` + smoke boot; remote CI pending push).
+- **Remaining Roadmap:** **14 stages** (**22 through 35**).
+- **Current Gate:** **Stopped after Stage 21** — do **NOT** start Stage 22 without explicit Project Owner approval.

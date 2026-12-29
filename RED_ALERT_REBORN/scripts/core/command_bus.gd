@@ -128,56 +128,81 @@ func _execute(cmd: Dictionary) -> void:
 			return
 		var s_ids: Array[int] = _to_int_array(data.get("unit_ids", []))
 		_units.issue_scatter_order(s_ids, _world)
-	elif kind == "queue_prod":
-		if _production == null or _buildings == null:
-			return
-		_production.queue_item(
-			str(data.get("tab", "building")),
-			str(data.get("item_id", "")),
-			faction,
-			_buildings
-		)
-	elif kind == "cancel_prod":
-		if _production == null or _resources == null:
-			return
-		_production.cancel_item(str(data.get("tab", "building")), faction, _resources)
-	elif kind == "place_building":
-		if _production == null or _buildings == null or _world == null:
-			return
-		var origin: Vector2i = data.get("origin", Vector2i.ZERO)
-		var tab: String = str(data.get("tab", "building"))
-		var bid: int = _production.place_ready_building(
-			faction, origin, _world, _buildings, _units, tab
-		)
-		if bid > 0 and _effects != null:
-			var b: Dictionary = _buildings.get_building(bid)
-			if not b.is_empty():
-				_effects.spawn_command_ring(b["pos"], false)
-	elif kind == "sell_building":
-		if _buildings == null:
-			return
-		_buildings.sell_building(int(data.get("building_id", -1)), _resources)
-	elif kind == "repair_building":
-		if _buildings == null:
-			return
-		_buildings.toggle_repair(int(data.get("building_id", -1)))
-	elif kind == "rally_point":
-		if _buildings == null or _world == null:
-			return
-		var r_dest: Vector2 = data.get("dest", Vector2.ZERO)
-		_buildings.set_rally_point(int(data.get("building_id", -1)), r_dest, _world)
-		if _effects != null:
-			_effects.spawn_command_ring(r_dest, false)
-	elif kind == "engineer_action":
-		if _units == null or _buildings == null:
-			return
-		var eng_id: int = int(data.get("unit_id", -1))
-		var b_id: int = int(data.get("building_id", -1))
-		var ok: bool = _units.try_engineer_action(eng_id, b_id, _buildings)
-		if ok and _effects != null:
-			var tb: Dictionary = _buildings.get_building(b_id)
-			if not tb.is_empty():
-				_effects.spawn_command_ring(tb["pos"], false)
+	else:
+		_execute_building_cmd(kind, faction, data)
+
+
+func _execute_building_cmd(kind: String, faction: String, data: Dictionary) -> void:
+	match kind:
+		"queue_prod":
+			if _production != null and _buildings != null:
+				_production.queue_item(
+					str(data.get("tab", "building")),
+					str(data.get("item_id", "")),
+					faction,
+					_buildings
+				)
+		"cancel_prod":
+			if _production != null and _resources != null:
+				_production.cancel_item(str(data.get("tab", "building")), faction, _resources)
+		"place_building":
+			if _production != null and _buildings != null and _world != null:
+				var origin: Vector2i = data.get("origin", Vector2i.ZERO)
+				var tab: String = str(data.get("tab", "building"))
+				var bid: int = _production.place_ready_building(
+					faction, origin, _world, _buildings, _units, tab
+				)
+				if bid > 0 and _effects != null:
+					var b: Dictionary = _buildings.get_building(bid)
+					if not b.is_empty():
+						_effects.spawn_command_ring(b["pos"], false)
+		"sell_building":
+			if _buildings != null:
+				_buildings.sell_building(int(data.get("building_id", -1)), _resources, _units, _world)
+		"repair_building":
+			if _buildings != null:
+				_buildings.toggle_repair(int(data.get("building_id", -1)))
+		"rally_point":
+			if _buildings != null and _world != null:
+				var r_dest: Vector2 = data.get("dest", Vector2.ZERO)
+				_buildings.set_rally_point(int(data.get("building_id", -1)), r_dest, _world)
+				if _effects != null:
+					_effects.spawn_command_ring(r_dest, false)
+		"engineer_action":
+			if _units != null and _buildings != null:
+				var eng_id: int = int(data.get("unit_id", -1))
+				var b_id: int = int(data.get("building_id", -1))
+				var sab: bool = bool(data.get("sabotage", false))
+				var outcome: String = _units.try_engineer_action_detailed(eng_id, b_id, _buildings, sab)
+				if not outcome.is_empty() and _effects != null:
+					var tb: Dictionary = _buildings.get_building(b_id)
+					if not tb.is_empty():
+						_effects.spawn_command_ring(tb["pos"], outcome == "sabotage")
+		"deploy_mcv":
+			if _units != null and _buildings != null and _world != null:
+				_units.deploy_mcv(int(data.get("unit_id", -1)), _buildings, _world)
+		"pack_hq":
+			if _units != null and _buildings != null and _world != null:
+				_buildings.pack_hq_to_mcv(int(data.get("building_id", -1)), _units, _world)
+		"toggle_gate":
+			if _buildings != null:
+				_buildings.toggle_gate(int(data.get("building_id", -1)))
+		"garrison":
+			if _units != null and _buildings != null:
+				_buildings.garrison_unit(int(data.get("building_id", -1)), int(data.get("unit_id", -1)), _units)
+		"ungarrison":
+			if _units != null and _buildings != null and _world != null:
+				_buildings.ungarrison_all(int(data.get("building_id", -1)), _units, _world)
+		"repair_bridge":
+			if _units != null and _world != null:
+				var cell_v: Vector2i = data.get("cell", Vector2i.ZERO)
+				_units.try_engineer_repair_bridge(int(data.get("unit_id", -1)), cell_v, _world)
+		"load_transport":
+			if _units != null:
+				_units.load_transport(int(data.get("transport_id", -1)), int(data.get("passenger_id", -1)))
+		"unload_transport":
+			if _units != null and _world != null:
+				_units.unload_transport(int(data.get("transport_id", -1)), _world)
 
 
 func _to_int_array(raw: Variant) -> Array[int]:

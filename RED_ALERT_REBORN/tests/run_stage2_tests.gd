@@ -90,7 +90,7 @@ func _run_all() -> void:
 
 		var bounds: Rect2 = world.get_world_iso_bounds()
 		var area: float = bounds.size.x * bounds.size.y
-		_assert_true(area > prev_area, "%s iso bounds scale up cleanly" % map_id)
+		_assert_true(area >= prev_area, "%s iso bounds scale up cleanly" % map_id)
 		prev_area = area
 
 		var pu_list: Array = map_data.get("player_units", [])

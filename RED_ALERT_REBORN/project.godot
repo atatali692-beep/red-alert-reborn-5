@@ -6,8 +6,8 @@ config_version=5
 [application]
 
 config/name="Red Alert Reborn"
-config/description="Modern HD 2D Isometric RTS with Full Audio System (Bus Layout, Spatial SFX, Adaptive Music, Priority EVA), 5 Biomes, Destructible Props, Weather Overlay, Split Hull/Turret Pipeline & HPA*. Stage 18 Build."
-config/version="0.18.0-stage18"
+config/description="Modern HD 2D Isometric RTS with Destructible Bridges, Naval & Submarine Warfare, Stealth/Sonar, Amphibious Landings, MCVs, Garrisons & Combinational Combat (40 Units, 36 Buildings, 35 Weapons, 76 Cameos). Stage 21 Build."
+config/version="0.21.0-stage21"
 run/main_scene="res://scenes/main/main.tscn"
 config/features=PackedStringArray("4.8", "GL Compatibility")
 config/icon="res://icon.svg"

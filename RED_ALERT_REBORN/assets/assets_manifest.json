@@ -215,8 +215,8 @@
       "category": "ui_atlas",
       "filename": "assets/sprites/icons_atlas.png",
       "dimensions": [
-        512,
-        512
+        2048,
+        1024
       ],
       "source": "RED ALERT REBORN offline cameo baking pipeline (tools/bake_icons_atlas.py)",
       "creator": "Red Alert Reborn Original Asset Pipeline",
@@ -225,7 +225,7 @@
       "modification_allowed": true,
       "redistribution_allowed": true,
       "attribution": "Original art created exclusively for RED ALERT REBORN.",
-      "sha256": "7660c8bfb6ede8d4107034cc690fa2f8422687d54bc37949841e8f84a8ec0d7b",
+      "sha256": "e1f80bf944f52416720689b28352d3225e0bc22133af2682d4e3e0192034c8ef",
       "origin_status": "original_ai_assisted",
       "source_model_ref": "assets/source/vanguard_hero.jpg",
       "baked_texture_ref": "assets/sprites/icons_atlas.png",
@@ -242,7 +242,7 @@
       "modification_allowed": true,
       "redistribution_allowed": true,
       "attribution": "Original art created exclusively for RED ALERT REBORN.",
-      "sha256": "8586175fff82b5ea10809d765dd0a6b70fc017c4e61806bcee5288a7b12abb17",
+      "sha256": "56458790cacc2a78f3559082fde4110e10f5ee434a50d0b5d4037cf7d5cfdb76",
       "origin_status": "original",
       "baked_texture_ref": "assets/sprites/icons_atlas.png",
       "created_date": "2026-12-29"

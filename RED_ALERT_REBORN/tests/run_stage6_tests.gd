@@ -117,7 +117,7 @@ func _run_all() -> void:
 		if str(bi.get("category_tab", "building")) == "defense":
 			bld_has_turret = true
 	_assert_true(
-		not bld_has_turret and def_items.size() == 2,
+		not bld_has_turret and def_items.size() >= 2,
 		"Defense items separated cleanly from Building tab (def count: %d)" % def_items.size()
 	)
 	_assert_true(

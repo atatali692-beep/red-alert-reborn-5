@@ -345,6 +345,7 @@ func _build_ui(p_world: WorldManager, p_camera: CameraManager) -> void:
 		["defense", "Def"],
 		["infantry", "Inf"],
 		["vehicle", "Veh"],
+		["naval", "Nav"],
 	]
 	for spec in tab_specs:
 		var t_key: String = str(spec[0])
@@ -528,13 +529,14 @@ func _rebuild_production_items() -> void:
 		var s_name: String = str(def.get("short_name", item_id))
 		var cost_v: int = int(def.get("cost", 0))
 		var pwr_delta: int = int(def.get("power_delta", 0))
-		var cameo: Dictionary = _create_cameo_tile(item_id, s_name, cost_v, pwr_delta, icon_id)
+		var role_tag: String = str(def.get("role_tag", ""))
+		var cameo: Dictionary = _create_cameo_tile(item_id, s_name, cost_v, pwr_delta, icon_id, role_tag)
 		_prod_grid.add_child(cameo["root"])
 		_prod_item_btns.append(cameo)
 
 
 func _create_cameo_tile(
-	item_id: String, s_name: String, cost_v: int, pwr_delta: int, icon_id: String = ""
+	item_id: String, s_name: String, cost_v: int, pwr_delta: int, icon_id: String = "", role_tag: String = ""
 ) -> Dictionary:
 	var frame := PanelContainer.new()
 	frame.custom_minimum_size = Vector2(96, 98)
@@ -623,6 +625,8 @@ func _create_cameo_tile(
 	click_btn.flat = true
 	click_btn.focus_mode = Control.FOCUS_NONE
 	click_btn.tooltip_text = "%s ($%d)" % [s_name, cost_v]
+	if not role_tag.is_empty():
+		click_btn.tooltip_text += " [%s]" % role_tag
 	if pwr_delta != 0:
 		click_btn.tooltip_text += " | PWR %+d" % pwr_delta
 	click_btn.pressed.connect(func() -> void: _on_prod_item_pressed(item_id))
@@ -862,6 +866,8 @@ func _tab_short_label(tab_key: String) -> String:
 		return "Def"
 	if tab_key == "infantry":
 		return "Inf"
+	if tab_key == "naval":
+		return "Nav"
 	return "Veh"
 
 

@@ -682,6 +682,10 @@ func _draw_sorted_entities(cull_rect: Rect2) -> void:
 	if units != null:
 		for u in units.get_all_units():
 			if u["alive"]:
+				if int(u.get("garrisoned_in", -1)) >= 0 or int(u.get("inside_transport", -1)) >= 0:
+					continue
+				if units.is_unit_stealthed_from(u, player_f):
+					continue
 				var up: Vector2 = u["pos"]
 				var is_enemy_u: bool = str(u["faction"]) != player_f
 				if use_fog and is_enemy_u and not fog.is_visible_world(up):
@@ -844,9 +848,22 @@ func _draw_building(b: Dictionary) -> void:
 		var w_col := Color(0.98, 0.84, 0.22, pulse)
 		draw_line(rp + Vector2(-6.0, 0.0), rp + Vector2(6.0, 0.0), w_col, 2.8)
 		draw_line(rp + Vector2(0.0, -6.0), rp + Vector2(0.0, 6.0), w_col, 2.8)
+	var g_occ: Array = b.get("garrison_occupants", [])
+	if not g_occ.is_empty():
+		var pip_w: float = float(g_occ.size()) * 7.0
+		var pip_x: float = p.x - pip_w * 0.5 + 3.5
+		for gi in range(g_occ.size()):
+			draw_circle(Vector2(pip_x + float(gi) * 7.0, p.y - dh * 0.78), 2.8, Color(0.98, 0.86, 0.22, 0.95))
+	elif bool(b.get("is_gate", false)):
+		var g_col := Color(0.22, 0.88, 0.48, 0.9) if bool(b.get("gate_open", false)) else Color(0.96, 0.52, 0.16, 0.9)
+		draw_rect(Rect2(p.x - 14.0, p.y - dh * 0.42, 28.0, 4.0), g_col)
 
 
 func _draw_unit(u: Dictionary) -> void:
+	if int(u.get("garrisoned_in", -1)) >= 0 or int(u.get("inside_transport", -1)) >= 0:
+		return
+	if units != null and units.is_unit_stealthed_from(u, Services.player_faction(self)):
+		return
 	var vis_pos: Vector2 = u["pos"]
 	if sim != null:
 		var prev_p: Vector2 = u.get("prev_pos", vis_pos)
@@ -861,6 +878,8 @@ func _draw_unit(u: Dictionary) -> void:
 	var flash: bool = float(u["hit_flash"]) > 0.0
 	var role_tint_s: String = str(u.get("role_tint", ""))
 	var tint: Color = Color(1.55, 1.55, 1.55, 1.0) if flash else (Color(role_tint_s) if not role_tint_s.is_empty() else Color.WHITE)
+	if bool(u.get("stealthed", false)):
+		tint.a *= 0.58
 	var style: String = str(u["visual_style"])
 
 	if selected:
@@ -992,6 +1011,17 @@ func _draw_unit(u: Dictionary) -> void:
 	if float(u.get("burn_timer", 0.0)) > 0.0:
 		var pulse_b: float = 0.55 + 0.45 * sin(_time * 18.0)
 		draw_circle(p + Vector2(0.0, -24.0), 9.0 + pulse_b * 3.0, Color(1.0, 0.42, 0.08, 0.45))
+	if float(u.get("slow_timer", 0.0)) > 0.0:
+		var pulse_s: float = 0.5 + 0.4 * sin(_time * 12.0)
+		draw_set_transform(p + Vector2(0.0, -4.0), 0.0, Vector2(1.0, 0.5))
+		draw_arc(Vector2.ZERO, 19.0, 0.0, TAU, 16, Color(0.45, 0.88, 1.0, pulse_s), 2.0)
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	if float(u.get("heal_timer", 0.0)) > 0.0:
+		var pulse_h: float = 0.55 + 0.45 * sin(_time * 10.0)
+		var hp_pos: Vector2 = p + Vector2(0.0, -34.0)
+		var h_col := Color(0.22, 0.94, 0.56, pulse_h)
+		draw_line(hp_pos + Vector2(-4.5, 0.0), hp_pos + Vector2(4.5, 0.0), h_col, 2.2)
+		draw_line(hp_pos + Vector2(0.0, -4.5), hp_pos + Vector2(0.0, 4.5), h_col, 2.2)
 
 
 func _get_faction_team_color(faction_id: String) -> Color:
@@ -1131,15 +1161,19 @@ func _draw_projectiles() -> void:
 		var ptype: String = str(p["projectile_type"])
 		if z_h > 0.05:
 			draw_circle(ground_iso + Vector2(0.0, -4.0), 4.0, Color(0.04, 0.04, 0.06, 0.35))
-		if ptype == "arc_lance":
+		if ptype == "arc_lance" or ptype == "chain_beam":
 			var glow_col := Color(col.r, col.g, col.b, 0.52)
-			draw_line(iso_start, iso_p, glow_col, 6.0)
-			draw_line(iso_start, iso_p, Color(0.88, 0.98, 1.0, 0.96), 2.4)
+			draw_line(iso_start, iso_p, glow_col, 6.4 if ptype == "chain_beam" else 6.0)
+			draw_line(iso_start, iso_p, Color(0.88, 0.98, 1.0, 0.96), 2.6 if ptype == "chain_beam" else 2.4)
 			var mid: Vector2 = (iso_start + iso_p) * 0.5
 			var perp := Vector2(-dir.y, dir.x) * (sin(_time * 48.0) * 6.0)
 			draw_line(iso_start, mid + perp, col, 1.8)
 			draw_line(mid + perp, iso_p, col, 1.8)
-			draw_circle(iso_p, 4.5, Color.WHITE)
+			draw_circle(iso_p, 4.8, Color.WHITE)
+		elif ptype == "heal_beam":
+			draw_line(iso_start, iso_p, Color(col.r, col.g, col.b, 0.48), 5.0)
+			draw_line(iso_start, iso_p, Color(0.82, 1.0, 0.90, 0.92), 2.0)
+			draw_circle(iso_p, 3.6, col)
 		elif ptype == "rail_bolt":
 			draw_line(iso_p - dir * 20.0, iso_p + dir * 4.0, col, 3.2)
 			draw_circle(iso_p, 3.0, Color.WHITE)
@@ -1147,6 +1181,9 @@ func _draw_projectiles() -> void:
 			draw_line(iso_p - dir * 16.0, iso_p, Color(0.92, 0.92, 0.95, 0.55), 3.0)
 			draw_circle(iso_p - dir * 3.0, 3.2, Color(1.0, 0.62, 0.16))
 			draw_circle(iso_p, 2.4, col)
+		elif ptype == "torpedo":
+			draw_line(iso_p - dir * 14.0, iso_p, Color(0.32, 0.92, 1.0, 0.85), 3.0)
+			draw_circle(iso_p, 2.6, Color.WHITE)
 		elif ptype == "tracer":
 			draw_line(iso_p - dir * 11.0, iso_p, col, 2.2)
 		else:
@@ -1211,6 +1248,32 @@ func _draw_effects() -> void:
 			col.a = (1.0 - t) * 0.75
 			draw_set_transform(p + Vector2(0.0, 12.0), 0.0, Vector2(1.0, 0.45))
 			draw_circle(Vector2.ZERO, lerpf(8.0, 26.0, t) * s, col)
+			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		elif kind == "beam":
+			var a_iso: Vector2 = world.grid_to_iso(e.get("from_pos", e["pos"])) + Vector2(0.0, -18.0)
+			var b_iso: Vector2 = world.grid_to_iso(e.get("to_pos", e["pos"])) + Vector2(0.0, -18.0)
+			var fade: float = maxf(0.0, 1.0 - t)
+			var bw: float = float(e.get("width", 2.8))
+			var g_col := Color(col.r, col.g, col.b, fade * 0.55)
+			var c_col := Color(0.94, 0.99, 1.0, fade * 0.95)
+			var b_dir: Vector2 = (b_iso - a_iso).normalized()
+			var b_mid: Vector2 = (a_iso + b_iso) * 0.5 + Vector2(-b_dir.y, b_dir.x) * (sin(_time * 60.0 + t * 14.0) * 5.0)
+			draw_line(a_iso, b_mid, g_col, bw * 2.2)
+			draw_line(b_mid, b_iso, g_col, bw * 2.2)
+			draw_line(a_iso, b_mid, c_col, maxf(1.2, bw * 0.75))
+			draw_line(b_mid, b_iso, c_col, maxf(1.2, bw * 0.75))
+		elif kind == "missile_trail":
+			col.a = (1.0 - t) * 0.48
+			draw_circle(p, lerpf(4.0, 11.0, t) * s, col)
+		elif kind == "water_wake":
+			col.a = (1.0 - t) * 0.55
+			draw_set_transform(p + Vector2(0.0, 12.0), 0.0, Vector2(1.0, 0.5))
+			draw_arc(Vector2.ZERO, lerpf(6.0, 22.0, t) * s, 0.0, TAU, 18, col, 2.0)
+			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		elif kind == "heal_pulse":
+			col.a = maxf(0.0, 1.0 - t) * 0.85
+			draw_set_transform(p + Vector2(0.0, 10.0), 0.0, Vector2(1.0, 0.5))
+			draw_arc(Vector2.ZERO, lerpf(8.0, 26.0, t) * s, 0.0, TAU, 20, col, 2.2)
 			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 

@@ -55,6 +55,8 @@ func setup(
 	resources = p_resources
 	production = p_production
 	fog = p_fog
+	if world != null and not world.bridge_state_changed.is_connected(_on_bridge_state_changed):
+		world.bridge_state_changed.connect(_on_bridge_state_changed)
 
 
 func set_runtime_services(
@@ -102,20 +104,23 @@ func run_single_tick(dt: float) -> void:
 	spatial_hash.clear()
 	var unit_list: Array[Dictionary] = units.get_all_units()
 	for u in unit_list:
-		if u["alive"]:
+		if u["alive"] and int(u.get("garrisoned_in", -1)) < 0 and int(u.get("inside_transport", -1)) < 0:
 			spatial_hash.insert(int(u["id"]), u["pos"])
 
 	ai.step(dt, tick_count)
+	units.step_sonar_detection(dt)
 	units.step_movement(dt, world, spatial_hash)
 	buildings.step_status_effects(dt)
 	buildings.step_visual_anims(dt)
+	buildings.step_tech_hospitals(dt, units)
 	last_spatial_checks = combat.step(
 		dt, tick_count, units, buildings, projectiles, effects, spatial_hash, world, fog
 	)
-	projectiles.step(dt, units, buildings, effects, spatial_hash)
+	projectiles.step(dt, units, buildings, effects, spatial_hash, world)
 	if resources != null:
 		resources.step(dt, world, units, buildings)
 		buildings.step_repairs(dt, resources)
+		buildings.step_repair_depots(dt, units, resources, effects)
 	if production != null and resources != null:
 		production.step(dt, world, units, buildings, resources)
 	if pathfinder != null:
@@ -159,3 +164,8 @@ func _check_victory_conditions() -> void:
 		gm.call("set_state", GameManagerScript.GameState.VICTORY)
 	elif p_units + p_bld == 0:
 		gm.call("set_state", GameManagerScript.GameState.DEFEAT)
+
+
+func _on_bridge_state_changed(cell: Vector2i, _intact: bool) -> void:
+	if pathfinder != null:
+		pathfinder.on_bridge_state_changed(cell, _intact)

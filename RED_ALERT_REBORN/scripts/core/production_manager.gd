@@ -8,7 +8,7 @@ signal production_completed(faction_id: String, tab: String, item_id: String)
 signal building_placed(faction_id: String, type_id: String, origin: Vector2i, building_id: int)
 signal unit_trained(faction_id: String, type_id: String, unit_id: int)
 
-const TABS: Array[String] = ["building", "defense", "infantry", "vehicle"]
+const TABS: Array[String] = ["building", "defense", "infantry", "vehicle", "naval"]
 const MAX_QUEUE_LEN: int = 6
 
 var _queues: Dictionary = {}
@@ -180,9 +180,7 @@ func place_ready_building(
 	var def: Dictionary = _get_item_def(tab, ready_id)
 	if def.is_empty():
 		return -1
-	var fp_arr: Array = def.get("footprint", [2, 2])
-	var fp := Vector2i(int(fp_arr[0]), int(fp_arr[1]))
-	if not buildings.can_place_structure(origin, fp, faction_id, world):
+	if not buildings.can_place_structure_def(origin, def, faction_id, world):
 		return -1
 	var bid: int = buildings.spawn_building(ready_id, origin, world, faction_id)
 	if bid <= 0:
@@ -270,7 +268,11 @@ func _complete_entry(
 	var prod: Dictionary = buildings.find_producer_building(tab, faction_id)
 	if prod.is_empty() or units == null or world == null:
 		return
-	var spawn_cell: Vector2i = buildings.get_spawn_cell_near(int(prod["id"]), world)
+	var spawn_cell: Vector2i = (
+		buildings.get_naval_spawn_cell_near(int(prod["id"]), world)
+		if tab == "naval"
+		else buildings.get_spawn_cell_near(int(prod["id"]), world)
+	)
 	var uid: int = units.spawn_unit(item_id, spawn_cell, faction_id)
 	if uid > 0:
 		var rally: Vector2 = prod["rally_point"]

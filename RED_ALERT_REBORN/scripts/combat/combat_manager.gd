@@ -44,24 +44,28 @@ func step(
 	)
 
 	for u in all_units:
-		if not u["alive"]:
+		if not u["alive"] or int(u.get("garrisoned_in", -1)) >= 0 or int(u.get("inside_transport", -1)) >= 0:
 			continue
 		if float(u.get("emp_timer", 0.0)) > 0.0:
 			continue
 		var weapon_id: String = str(u["weapon_id"])
 		if weapon_id.is_empty():
 			continue
-		var weapon: Dictionary = reg.call("get_weapon", weapon_id)
-		if weapon.is_empty():
+		var primary_weapon: Dictionary = reg.call("get_weapon", weapon_id)
+		if primary_weapon.is_empty():
 			continue
+		var sec_wid: String = str(u.get("secondary_weapon_id", ""))
+		var sec_weapon: Dictionary = reg.call("get_weapon", sec_wid) if not sec_wid.is_empty() else {}
+		var weapon: Dictionary = primary_weapon
 
 		var uid: int = int(u["id"])
 		var pos: Vector2 = u["pos"]
 		var faction: String = str(u["faction"])
-		var base_range: float = float(weapon.get("range", 5.0))
 		var sight_w: float = float(u["sight_range"])
 		var state: String = str(u["state"])
 		var stance: String = str(u.get("stance", "guard"))
+
+		var target_friendly: bool = bool(primary_weapon.get("target_friendly", false))
 
 		# Validate current target
 		var t_kind: String = str(u["target_kind"])
@@ -72,12 +76,24 @@ func step(
 		if not t_kind.is_empty() and t_id >= 0:
 			if t_kind == "unit":
 				var tu: Dictionary = units.get_unit(t_id)
-				if not tu.is_empty() and tu["alive"] and str(tu["faction"]) != faction:
-					target_pos = tu["pos"]
-					target_valid = true
-			elif t_kind == "building":
+				if not tu.is_empty() and tu["alive"] and int(tu.get("inside_transport", -1)) < 0:
+					var hidden_u: bool = not target_friendly and units.is_unit_stealthed_from(tu, faction)
+					var fac_ok: bool = (
+						(str(tu["faction"]) == faction and float(tu["hp"]) < float(tu["max_hp"]) - 0.5)
+						if target_friendly
+						else (str(tu["faction"]) != faction)
+					)
+					var chosen_w: Dictionary = _pick_weapon_for_domain(
+						primary_weapon, sec_weapon, str(tu.get("domain", "ground"))
+					)
+					if fac_ok and not hidden_u and not chosen_w.is_empty():
+						weapon = chosen_w
+						target_pos = tu["pos"]
+						target_valid = true
+			elif t_kind == "building" and not target_friendly:
 				var tb: Dictionary = buildings.get_building(t_id)
 				if not tb.is_empty() and tb["alive"] and str(tb["faction"]) != faction:
+					weapon = primary_weapon
 					target_pos = tb["pos"]
 					target_valid = true
 			if not target_valid:
@@ -97,10 +113,22 @@ func step(
 					if cid == uid:
 						continue
 					var cand: Dictionary = units.get_unit(cid)
-					if cand.is_empty() or not cand["alive"] or str(cand["faction"]) == faction:
+					if cand.is_empty() or not cand["alive"] or int(cand.get("inside_transport", -1)) >= 0:
 						continue
-					if use_fog and faction == player_f and not fog_ref.is_visible_world(cand["pos"]):
-						continue
+					if target_friendly:
+						if str(cand["faction"]) != faction or str(cand["category"]) != "infantry":
+							continue
+						if float(cand["hp"]) >= float(cand["max_hp"]) - 0.5:
+							continue
+					else:
+						if str(cand["faction"]) == faction:
+							continue
+						if units.is_unit_stealthed_from(cand, faction):
+							continue
+						if _pick_weapon_for_domain(primary_weapon, sec_weapon, str(cand.get("domain", "ground"))).is_empty():
+							continue
+						if use_fog and faction == player_f and not fog_ref.is_visible_world(cand["pos"]):
+							continue
 					var d2: float = pos.distance_squared_to(cand["pos"])
 					if d2 < best_d:
 						best_d = d2
@@ -108,8 +136,11 @@ func step(
 						t_id = cid
 						target_pos = cand["pos"]
 						target_valid = true
+						weapon = _pick_weapon_for_domain(primary_weapon, sec_weapon, str(cand.get("domain", "ground")))
+						if weapon.is_empty():
+							weapon = primary_weapon
 				# Fallback to visible enemy buildings if no enemy unit found
-				if not target_valid:
+				if not target_valid and not target_friendly:
 					for b in all_buildings:
 						if not b["alive"] or str(b["faction"]) == faction:
 							continue
@@ -124,12 +155,15 @@ func step(
 							t_id = int(b["id"])
 							target_pos = b["pos"]
 							target_valid = true
+							weapon = primary_weapon
 				if target_valid:
 					u["target_kind"] = t_kind
 					u["target_id"] = t_id
 
 		if not target_valid:
 			continue
+
+		var base_range: float = float(weapon.get("range", 5.0))
 
 		var high_ground: bool = false
 		if w_ref != null:
@@ -175,7 +209,8 @@ func step(
 		if dist < min_range_w:
 			u["burst_remaining"] = 0
 			continue
-		if bool(weapon.get("must_stop_to_fire", false)) and (u["vel"] as Vector2).length_squared() > 0.08:
+		var must_stop: bool = bool(weapon.get("must_stop_to_fire", false)) or not bool(weapon.get("fire_on_move", true))
+		if must_stop and (u["vel"] as Vector2).length_squared() > 0.08:
 			continue
 
 		if absf(diff) >= 0.35:
@@ -206,6 +241,9 @@ func step(
 				u["burst_timer"] = float(weapon.get("burst_delay", 0.12))
 
 		u["recoil"] = 1.0
+		var rev_on_fire: float = float(u.get("stealth_reveal_on_fire", 0.0))
+		if rev_on_fire > 0.0:
+			u["stealth_reveal_timer"] = maxf(float(u.get("stealth_reveal_timer", 0.0)), rev_on_fire)
 		var muzzle_dir: Vector2 = Vector2.from_angle(float(u["turret_angle"]))
 		var muzzle_offset: Vector2 = muzzle_dir * (float(u["radius"]) * 1.15)
 		var muzzle_pos: Vector2 = pos + muzzle_offset
@@ -237,6 +275,11 @@ func _step_defense_buildings(
 	for b in buildings.get_all_buildings():
 		if not b["alive"]:
 			continue
+		var occ: Array = b.get("garrison_occupants", [])
+		if not occ.is_empty():
+			checks += _step_garrison_fire(
+				b, occ, dt, units, projectiles, effects, spatial_hash, reg, w_ref, fog_ref, player_f, use_fog
+			)
 		var weapon_id: String = str(b.get("weapon_id", ""))
 		if weapon_id.is_empty():
 			continue
@@ -263,6 +306,9 @@ func _step_defense_buildings(
 			continue
 		var pos: Vector2 = b["pos"]
 		var range_w: float = float(weapon.get("range", 7.0))
+		var min_r_b: float = float(weapon.get("min_range", 0.0))
+		var min_r_b2: float = min_r_b * min_r_b
+		var b_layers: Array = weapon.get("target_layers", ["ground"])
 		checks += spatial_hash.query_radius(pos, range_w, _scan_candidates)
 		var best_id: int = -1
 		var best_d2: float = range_w * range_w
@@ -271,11 +317,17 @@ func _step_defense_buildings(
 			var cand: Dictionary = units.get_unit(cid)
 			if cand.is_empty() or not cand["alive"] or str(cand["faction"]) == faction:
 				continue
+			if int(cand.get("inside_transport", -1)) >= 0 or units.is_unit_stealthed_from(cand, faction):
+				continue
+			if not b_layers.has(str(cand.get("domain", "ground"))):
+				continue
 			if use_fog and faction == player_f and not fog_ref.is_visible_world(cand["pos"]):
 				continue
 			if w_ref != null and not w_ref.has_line_of_sight(pos, cand["pos"]):
 				continue
 			var d2: float = pos.distance_squared_to(cand["pos"])
+			if d2 < min_r_b2:
+				continue
 			if d2 < best_d2:
 				best_d2 = d2
 				best_id = cid
@@ -297,4 +349,78 @@ func _step_defense_buildings(
 		projectiles.spawn(muzzle_pos, best_pos, "unit", best_id, faction, weapon, -bid, 1.0)
 		effects.spawn_muzzle_flash(muzzle_pos, Color(str(weapon.get("muzzle_color", "#38BDF8"))))
 	return checks
+
+
+func _step_garrison_fire(
+	b: Dictionary,
+	occ: Array,
+	dt: float,
+	units: UnitManager,
+	projectiles: ProjectileManager,
+	effects: EffectManager,
+	spatial_hash: SpatialHash2D,
+	reg: Node,
+	w_ref: WorldManager,
+	fog_ref: FogManager,
+	player_f: String,
+	use_fog: bool
+) -> int:
+	var g_cd: float = maxf(0.0, float(b.get("garrison_cooldown", 0.0)) - dt)
+	b["garrison_cooldown"] = g_cd
+	if g_cd > 0.0:
+		return 0
+	var g_fac: String = str(b.get("garrison_faction", ""))
+	if g_fac.is_empty():
+		return 0
+	var lead_wid: String = ""
+	for entry in occ:
+		var wid_e: String = str(entry.get("weapon_id", ""))
+		if not wid_e.is_empty():
+			lead_wid = wid_e
+			break
+	if lead_wid.is_empty():
+		return 0
+	var w_def: Dictionary = reg.call("get_weapon", lead_wid)
+	if w_def.is_empty():
+		return 0
+	var pos: Vector2 = b["pos"]
+	var range_g: float = float(w_def.get("range", 4.5)) + 2.0
+	var checks: int = spatial_hash.query_radius(pos, range_g, _scan_candidates)
+	var best_id: int = -1
+	var best_d2: float = range_g * range_g
+	var best_pos := Vector2.ZERO
+	for cid in _scan_candidates:
+		var cand: Dictionary = units.get_unit(cid)
+		if cand.is_empty() or not cand["alive"] or str(cand["faction"]) == g_fac:
+			continue
+		if int(cand.get("inside_transport", -1)) >= 0 or units.is_unit_stealthed_from(cand, g_fac):
+			continue
+		if use_fog and g_fac == player_f and not fog_ref.is_visible_world(cand["pos"]):
+			continue
+		if w_ref != null and not w_ref.has_line_of_sight(pos, cand["pos"]):
+			continue
+		var d2: float = pos.distance_squared_to(cand["pos"])
+		if d2 < best_d2:
+			best_d2 = d2
+			best_id = cid
+			best_pos = cand["pos"]
+	if best_id < 0:
+		return checks
+	var volley_mult: float = 1.25 * (1.0 + 0.18 * float(occ.size() - 1))
+	b["garrison_cooldown"] = maxf(0.42, float(w_def.get("cooldown", 0.9)) * 0.85)
+	projectiles.spawn(pos, best_pos, "unit", best_id, g_fac, w_def, -int(b["id"]), volley_mult)
+	if effects != null:
+		effects.spawn_muzzle_flash(pos + (best_pos - pos).normalized() * 0.7, Color(str(w_def.get("muzzle_color", "#FDE047"))))
+	return checks
+
+
+func _pick_weapon_for_domain(
+	primary: Dictionary, secondary: Dictionary, domain: String
+) -> Dictionary:
+	if (primary.get("target_layers", ["ground"]) as Array).has(domain):
+		return primary
+	if not secondary.is_empty() and (secondary.get("target_layers", []) as Array).has(domain):
+		return secondary
+	return {}
+
 

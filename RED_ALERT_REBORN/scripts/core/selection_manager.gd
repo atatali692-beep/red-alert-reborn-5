@@ -263,8 +263,8 @@ func arm_building_placement(type_id: String, tab: String = "building") -> bool:
 	placement_type_id = type_id
 	placement_footprint = Vector2i(int(fp_arr[0]), int(fp_arr[1]))
 	attack_move_armed = false
-	placement_valid = buildings.can_place_structure(
-		placement_cell, placement_footprint, Services.player_faction(self), world
+	placement_valid = buildings.can_place_structure_def(
+		placement_cell, def, Services.player_faction(self), world
 	)
 	return true
 
@@ -283,8 +283,10 @@ func update_placement_hover(world_iso_pos: Vector2) -> void:
 	var ox: int = clampi(int(round(g.x)) - int(placement_footprint.x * 0.5), 0, world.width - 1)
 	var oy: int = clampi(int(round(g.y)) - int(placement_footprint.y * 0.5), 0, world.height - 1)
 	placement_cell = Vector2i(ox, oy)
-	placement_valid = buildings.can_place_structure(
-		placement_cell, placement_footprint, Services.player_faction(self), world
+	var reg: Node = Services.data_registry(self)
+	var def: Dictionary = reg.call("get_building", placement_type_id) if reg != null else {}
+	placement_valid = buildings.can_place_structure_def(
+		placement_cell, def, Services.player_faction(self), world
 	)
 
 
