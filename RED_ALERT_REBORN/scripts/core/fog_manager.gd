@@ -127,6 +127,7 @@ func sync_fog_texture() -> bool:
 				_r8_bytes[i] = R8_UNEXPLORED
 		full_sync_count += 1
 		_pending_full_sync = false
+		_last_dirty_rect = Rect2i()
 
 	if _fog_image == null or _fog_image.get_width() != width or _fog_image.get_height() == 0 or _fog_image.get_height() != height:
 		_fog_image = Image.create_from_data(width, height, false, Image.FORMAT_R8, _r8_bytes)

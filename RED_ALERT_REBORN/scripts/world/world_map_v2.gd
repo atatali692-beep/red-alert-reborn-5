@@ -34,7 +34,7 @@ static func pack_layers(
 		raw[off + 5] = amt & 0xFF
 		raw[off + 6] = (amt >> 8) & 0xFF
 
-	var compressed: PackedByteArray = raw.compress(FileAccess.COMPRESSION_ZLIB)
+	var compressed: PackedByteArray = raw.compress(FileAccess.COMPRESSION_DEFLATE)
 	var header := PackedByteArray()
 	header.resize(HEADER_SIZE)
 	var magic_bytes: PackedByteArray = MAGIC.to_ascii_buffer()
@@ -65,7 +65,7 @@ static func unpack_layers(blob: PackedByteArray) -> Dictionary:
 	var total: int = w * h
 	var expected_bytes: int = total * 7
 	var comp: PackedByteArray = blob.slice(HEADER_SIZE)
-	var raw: PackedByteArray = comp.decompress(expected_bytes, FileAccess.COMPRESSION_ZLIB)
+	var raw: PackedByteArray = comp.decompress(expected_bytes, FileAccess.COMPRESSION_DEFLATE)
 	if raw.size() != expected_bytes:
 		return {}
 

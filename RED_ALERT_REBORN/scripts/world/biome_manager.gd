@@ -165,7 +165,7 @@ func generate_props_for_world(world: WorldManager, seed_val: int = 17) -> int:
 			continue
 		if world.get_terrain(cx, cy) != WorldManager.TerrainType.GRASS:
 			continue
-		if world.is_cell_blocked(cx, cy):
+		if not world.is_walkable_cell(cx, cy):
 			continue
 		# Leave edges of roads and shores breathing room
 		if world.get_road_mask(cx, cy) != 0 or world.get_shore_mask(cx, cy) != 0:
