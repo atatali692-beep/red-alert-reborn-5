@@ -27,8 +27,8 @@
     { "op": "line", "points": [[9, 24], [36, 24]], "width": 1, "terrain": "road", "keep_bridge": true },
     { "op": "ore_field", "cx": 6, "cy": 28, "radius": 3, "richness": 850 },
     { "op": "ore_field", "cx": 18, "cy": 41, "radius": 3, "richness": 900 },
-    { "op": "ore_field", "cx": 20, "cy": 16, "radius": 3, "richness": 1000 },
-    { "op": "ore_field", "cx": 30, "cy": 31, "radius": 3, "richness": 1000 },
+    { "op": "ore_field", "cx": 20, "cy": 16, "radius": 3, "richness": 1000, "ore_type": "gems" },
+    { "op": "ore_field", "cx": 30, "cy": 31, "radius": 3, "richness": 1000, "ore_type": "gems" },
     { "op": "ore_field", "cx": 41, "cy": 18, "radius": 3, "richness": 850 }
   ],
   "player_buildings": [

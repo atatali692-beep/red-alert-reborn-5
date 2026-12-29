@@ -128,6 +128,7 @@ func _ready() -> void:
 
 	units.unit_destroyed.connect(_on_unit_destroyed)
 	units.unit_crushed.connect(_on_unit_crushed)
+	units.air_unit_crashed.connect(_on_air_unit_crashed)
 	buildings.building_destroyed.connect(_on_building_destroyed)
 	buildings.building_captured.connect(_on_building_captured)
 	production.unit_trained.connect(_on_unit_trained)
@@ -450,14 +451,22 @@ func _on_unit_destroyed(uid: int, pos: Vector2, faction: String, category: Strin
 	var other_f: String = Services.enemy_faction(self) if faction == Services.player_faction(self) else Services.player_faction(self)
 	if stats != null:
 		stats.record_unit_lost(faction, other_f)
+	if category == "air" and buildings != null:
+		buildings.release_aircraft_from_airbase(uid)
 	if audio != null:
-		audio.play_sfx("explosion_veh" if category == "vehicle" else "explosion_inf", 0.08)
+		audio.play_sfx(
+			"explosion_veh" if (category == "vehicle" or category == "air") else "explosion_inf",
+			0.08
+		)
 	var scale: float = 1.15 if category == "vehicle" else 0.55
 	effects.spawn_explosion(pos, scale)
 	if category == "vehicle":
 		effects.spawn_crater(pos, 0.9)
 		if camera != null:
 			camera.add_shake(7.0, 0.20)
+	elif category == "air":
+		if camera != null:
+			camera.add_shake(6.0, 0.18)
 	else:
 		var u: Dictionary = units.get_unit(uid)
 		var is_crushed: bool = bool(u.get("crushed", false))
@@ -465,6 +474,13 @@ func _on_unit_destroyed(uid: int, pos: Vector2, faction: String, category: Strin
 		var dir_idx: int = int(round(fposmod(ang, TAU) / (TAU / 8.0))) % 8
 		var is_aegis: bool = faction == Services.player_faction(self)
 		effects.spawn_death_decal(pos, dir_idx, is_aegis, is_crushed)
+
+
+func _on_air_unit_crashed(
+	_uid: int, pos: Vector2, altitude: float, faction: String
+) -> void:
+	var tint: Color = Color("#60A5FA") if faction == "aegis_alliance" else Color("#F87171")
+	effects.spawn_air_crash(pos, altitude, 1.0, tint)
 
 
 func _on_unit_crushed(

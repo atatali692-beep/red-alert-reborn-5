@@ -58,6 +58,15 @@ func step(
 		var sec_weapon: Dictionary = reg.call("get_weapon", sec_wid) if not sec_wid.is_empty() else {}
 		var weapon: Dictionary = primary_weapon
 
+		var u_is_air: bool = str(u.get("domain", "ground")) == "air"
+		if u_is_air:
+			var air_st: String = str(u.get("air_state", "airborne"))
+			if air_st == "parked" or air_st == "rearming" or air_st == "returning":
+				continue
+			if int(u.get("max_ammo", 0)) > 0 and int(u.get("ammo", 0)) <= 0:
+				units.send_aircraft_to_rearm(int(u["id"]), buildings)
+				continue
+
 		var uid: int = int(u["id"])
 		var pos: Vector2 = u["pos"]
 		var faction: String = str(u["faction"])
@@ -71,6 +80,7 @@ func step(
 		var t_kind: String = str(u["target_kind"])
 		var t_id: int = int(u["target_id"])
 		var target_pos := Vector2.ZERO
+		var target_alt: float = 0.0
 		var target_valid: bool = false
 
 		if not t_kind.is_empty() and t_id >= 0:
@@ -89,12 +99,15 @@ func step(
 					if fac_ok and not hidden_u and not chosen_w.is_empty():
 						weapon = chosen_w
 						target_pos = tu["pos"]
+						target_alt = float(tu.get("altitude", 0.0))
 						target_valid = true
 			elif t_kind == "building" and not target_friendly:
+				var ground_w: Dictionary = _pick_weapon_for_domain(primary_weapon, sec_weapon, "ground")
 				var tb: Dictionary = buildings.get_building(t_id)
-				if not tb.is_empty() and tb["alive"] and str(tb["faction"]) != faction:
-					weapon = primary_weapon
+				if not ground_w.is_empty() and not tb.is_empty() and tb["alive"] and str(tb["faction"]) != faction:
+					weapon = ground_w
 					target_pos = tb["pos"]
+					target_alt = 0.0
 					target_valid = true
 			if not target_valid:
 				u["target_kind"] = ""
@@ -135,18 +148,20 @@ func step(
 						t_kind = "unit"
 						t_id = cid
 						target_pos = cand["pos"]
+						target_alt = float(cand.get("altitude", 0.0))
 						target_valid = true
 						weapon = _pick_weapon_for_domain(primary_weapon, sec_weapon, str(cand.get("domain", "ground")))
 						if weapon.is_empty():
 							weapon = primary_weapon
-				# Fallback to visible enemy buildings if no enemy unit found
-				if not target_valid and not target_friendly:
+				# Fallback to visible enemy buildings if unit can target ground layer
+				var bld_w: Dictionary = _pick_weapon_for_domain(primary_weapon, sec_weapon, "ground")
+				if not target_valid and not target_friendly and not bld_w.is_empty():
 					for b in all_buildings:
 						if not b["alive"] or str(b["faction"]) == faction:
 							continue
 						if use_fog and faction == player_f and not fog_ref.is_explored_world(b["pos"]):
 							continue
-						if w_ref != null and not w_ref.has_line_of_sight(pos, b["pos"]):
+						if not u_is_air and w_ref != null and not w_ref.has_line_of_sight(pos, b["pos"]):
 							continue
 						var d2b: float = pos.distance_squared_to(b["pos"])
 						if d2b < best_d:
@@ -154,8 +169,9 @@ func step(
 							t_kind = "building"
 							t_id = int(b["id"])
 							target_pos = b["pos"]
+							target_alt = 0.0
 							target_valid = true
-							weapon = primary_weapon
+							weapon = bld_w
 				if target_valid:
 					u["target_kind"] = t_kind
 					u["target_id"] = t_id
@@ -188,14 +204,20 @@ func step(
 		if not bool(u["has_turret"]):
 			u["facing"] = u["turret_angle"]
 
-		var has_los: bool = w_ref == null or w_ref.has_line_of_sight(pos, target_pos)
+		var has_los: bool = u_is_air or target_alt > 0.15 or w_ref == null or w_ref.has_line_of_sight(pos, target_pos)
 		# Explicit attack order moves unit closer if outside weapon range or blocked by cliff
 		if dist > range_w or not has_los:
 			u["burst_remaining"] = 0
 			if state == "attack" and stance != "hold" and (u["path"] as PackedVector2Array).is_empty():
 				var approach_dir: Vector2 = (pos - target_pos).normalized()
 				var stand_off: Vector2 = target_pos + approach_dir * (range_w * 0.82)
-				if w_ref != null:
+				if u_is_air:
+					u["path"] = PackedVector2Array([pos, stand_off])
+					u["path_index"] = 1
+					u["move_goal"] = stand_off
+					if str(u.get("air_state", "")) == "circling":
+						u["air_state"] = "airborne"
+				elif w_ref != null:
 					u["path"] = w_ref.find_path(pos, stand_off)
 					u["path_index"] = 1 if (u["path"] as PackedVector2Array).size() > 1 else 0
 			continue
@@ -250,8 +272,26 @@ func step(
 		var dmg_mult: float = units.get_damage_multiplier(uid)
 		if high_ground:
 			dmg_mult *= HIGH_GROUND_DAMAGE_MULT
-		projectiles.spawn(muzzle_pos, target_pos, t_kind, t_id, faction, weapon, uid, dmg_mult)
+		projectiles.spawn(
+			muzzle_pos,
+			target_pos,
+			t_kind,
+			t_id,
+			faction,
+			weapon,
+			uid,
+			dmg_mult,
+			float(u.get("altitude", 0.0)),
+			target_alt
+		)
 		effects.spawn_muzzle_flash(muzzle_pos, Color(str(weapon.get("muzzle_color", "#FBBF24"))))
+		if u_is_air:
+			var max_a: int = int(u.get("max_ammo", 0))
+			if max_a > 0:
+				var rem_a: int = maxi(0, int(u.get("ammo", max_a)) - 1)
+				u["ammo"] = rem_a
+				if rem_a <= 0:
+					units.send_aircraft_to_rearm(uid, buildings)
 
 	return total_checks
 
@@ -313,17 +353,19 @@ func _step_defense_buildings(
 		var best_id: int = -1
 		var best_d2: float = range_w * range_w
 		var best_pos := Vector2.ZERO
+		var best_alt: float = 0.0
 		for cid in _scan_candidates:
 			var cand: Dictionary = units.get_unit(cid)
 			if cand.is_empty() or not cand["alive"] or str(cand["faction"]) == faction:
 				continue
 			if int(cand.get("inside_transport", -1)) >= 0 or units.is_unit_stealthed_from(cand, faction):
 				continue
-			if not b_layers.has(str(cand.get("domain", "ground"))):
+			var cand_dom: String = str(cand.get("domain", "ground"))
+			if not b_layers.has(cand_dom):
 				continue
 			if use_fog and faction == player_f and not fog_ref.is_visible_world(cand["pos"]):
 				continue
-			if w_ref != null and not w_ref.has_line_of_sight(pos, cand["pos"]):
+			if cand_dom != "air" and w_ref != null and not w_ref.has_line_of_sight(pos, cand["pos"]):
 				continue
 			var d2: float = pos.distance_squared_to(cand["pos"])
 			if d2 < min_r_b2:
@@ -332,6 +374,7 @@ func _step_defense_buildings(
 				best_d2 = d2
 				best_id = cid
 				best_pos = cand["pos"]
+				best_alt = float(cand.get("altitude", 0.0))
 		if best_id < 0:
 			continue
 
@@ -346,7 +389,7 @@ func _step_defense_buildings(
 		b["cooldown"] = float(weapon.get("cooldown", 1.35))
 		var muzzle_dir: Vector2 = Vector2.from_angle(float(b["turret_angle"]))
 		var muzzle_pos: Vector2 = pos + muzzle_dir * 0.65
-		projectiles.spawn(muzzle_pos, best_pos, "unit", best_id, faction, weapon, -bid, 1.0)
+		projectiles.spawn(muzzle_pos, best_pos, "unit", best_id, faction, weapon, -bid, 1.0, 0.85, best_alt)
 		effects.spawn_muzzle_flash(muzzle_pos, Color(str(weapon.get("muzzle_color", "#38BDF8"))))
 	return checks
 

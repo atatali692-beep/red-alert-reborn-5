@@ -275,14 +275,16 @@
       "cx": 44,
       "cy": 72,
       "radius": 5,
-      "richness": 1200
+      "richness": 1200,
+      "ore_type": "gems"
     },
     {
       "op": "ore_field",
       "cx": 84,
       "cy": 54,
       "radius": 5,
-      "richness": 1200
+      "richness": 1200,
+      "ore_type": "gems"
     },
     {
       "op": "ore_field",

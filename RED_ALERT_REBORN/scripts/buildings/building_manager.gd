@@ -117,6 +117,13 @@ func spawn_building(
 		"garrison_occupants": [],
 		"garrison_faction": "",
 		"garrison_cooldown": 0.0,
+		"air_pad_capacity": int(def.get("air_pad_capacity", 0)),
+		"assigned_aircraft": [],
+		"is_silo": bool(def.get("is_silo", false)),
+		"storage_bonus": int(def.get("storage_bonus", 0)),
+		"ore_yield_bonus": float(def.get("ore_yield_bonus", 0.0)),
+		"vehicle_naval_cost_discount": float(def.get("vehicle_naval_cost_discount", 0.0)),
+		"harvester_dock_slots": int(def.get("harvester_dock_slots", 3 if bool(def.get("is_refinery", false)) else 0)),
 		"survivor_count": int(def.get("survivor_count", 0)),
 		"world_ref": world,
 	}
@@ -324,7 +331,7 @@ func get_production_speed_mult(faction_id: String) -> float:
 
 func get_tab_speed_mult(faction_id: String, tab: String) -> float:
 	var base: float = get_production_speed_mult(faction_id)
-	if tab == "infantry" or tab == "vehicle" or tab == "naval":
+	if tab == "infantry" or tab == "vehicle" or tab == "naval" or tab == "air":
 		var fac_count: int = 0
 		for b in _buildings:
 			if b["alive"] and str(b["faction"]) == faction_id and str(b["produces"]) == tab:
@@ -388,6 +395,7 @@ func sell_building(
 	b["alive"] = false
 	b["selected"] = false
 	b["repairing"] = false
+	_detach_assigned_aircraft(b, units)
 	if w != null:
 		w.set_building_footprint(b["origin"], b["footprint"], false)
 		if units != null:
@@ -417,6 +425,7 @@ func apply_damage(
 		b["alive"] = false
 		b["selected"] = false
 		b["repairing"] = false
+		_detach_assigned_aircraft(b, units)
 		if w != null:
 			w.set_building_footprint(b["origin"], b["footprint"], false)
 			if units != null:
@@ -435,6 +444,7 @@ func capture_building(bid: int, new_faction: String) -> bool:
 	var old_faction: String = str(b["faction"])
 	if old_faction == new_faction:
 		return false
+	_detach_assigned_aircraft(b, null)
 	b["faction"] = new_faction
 	b["selected"] = false
 	b["repairing"] = false
@@ -740,6 +750,94 @@ func step_tech_hospitals(dt: float, units: UnitManager) -> int:
 	return healed_count
 
 
+func get_airbase_free_pads(bid: int) -> int:
+	var b: Dictionary = get_building(bid)
+	if b.is_empty() or not b["alive"]:
+		return 0
+	var cap: int = int(b.get("air_pad_capacity", 0))
+	if cap <= 0:
+		return 0
+	var assigned: Array = b.get("assigned_aircraft", [])
+	return maxi(0, cap - assigned.size())
+
+
+func find_available_airbase(
+	faction_id: String, preferred_id: int = -1, require_free_pad: bool = true
+) -> Dictionary:
+	if preferred_id > 0:
+		var pref: Dictionary = get_building(preferred_id)
+		if (
+			not pref.is_empty()
+			and pref["alive"]
+			and str(pref["faction"]) == faction_id
+			and str(pref.get("produces", "")) == "air"
+		):
+			if not require_free_pad or get_airbase_free_pads(preferred_id) > 0:
+				return pref
+	var best: Dictionary = {}
+	var best_free: int = -1
+	for b in _buildings:
+		if not b["alive"] or str(b["faction"]) != faction_id or str(b.get("produces", "")) != "air":
+			continue
+		var free_pads: int = get_airbase_free_pads(int(b["id"]))
+		if require_free_pad and free_pads <= 0:
+			continue
+		if free_pads > best_free:
+			best_free = free_pads
+			best = b
+	return best
+
+
+func assign_aircraft_to_airbase(bid: int, uid: int) -> int:
+	var b: Dictionary = get_building(bid)
+	if b.is_empty() or not b["alive"] or uid <= 0:
+		return -1
+	var cap: int = int(b.get("air_pad_capacity", 0))
+	if cap <= 0:
+		return -1
+	var assigned: Array = b["assigned_aircraft"]
+	var existing_idx: int = assigned.find(uid)
+	if existing_idx >= 0:
+		return existing_idx
+	if assigned.size() >= cap:
+		return -1
+	release_aircraft_from_airbase(uid)
+	assigned.append(uid)
+	return assigned.size() - 1
+
+
+func release_aircraft_from_airbase(uid: int) -> void:
+	for b in _buildings:
+		var assigned: Array = b.get("assigned_aircraft", [])
+		var idx: int = assigned.find(uid)
+		if idx >= 0:
+			assigned.remove_at(idx)
+
+
+func get_airbase_pad_world_pos(bid: int, slot_index: int) -> Vector2:
+	var b: Dictionary = get_building(bid)
+	if b.is_empty():
+		return Vector2.ZERO
+	var offsets: Array[Vector2] = [
+		Vector2(-0.55, -0.35),
+		Vector2(0.55, -0.35),
+		Vector2(-0.55, 0.35),
+		Vector2(0.55, 0.35),
+	]
+	var safe_idx: int = maxi(0, slot_index) % offsets.size()
+	return Vector2(b["pos"]) + offsets[safe_idx]
+
+
+func _detach_assigned_aircraft(b: Dictionary, units: UnitManager) -> void:
+	var assigned: Array = b.get("assigned_aircraft", [])
+	if units != null:
+		for raw_uid in assigned:
+			var u: Dictionary = units.get_unit(int(raw_uid))
+			if not u.is_empty() and u["alive"]:
+				u["home_airbase_id"] = -1
+	assigned.clear()
+
+
 func _spawn_survivors(b: Dictionary, units: UnitManager, world: WorldManager) -> int:
 	var count: int = int(b.get("survivor_count", 0))
 	if count <= 0:
@@ -754,5 +852,76 @@ func _spawn_survivors(b: Dictionary, units: UnitManager, world: WorldManager) ->
 		if units.spawn_unit(inf_type, cell, fac) > 0:
 			spawned += 1
 	return spawned
+
+
+func get_ore_storage_capacity(faction_id: String) -> int:
+	var cap: int = 0
+	for b in _buildings:
+		if b["alive"] and str(b["faction"]) == faction_id:
+			cap += int(b.get("storage_bonus", 0))
+	return cap
+
+
+func get_ore_yield_building_mult(faction_id: String) -> float:
+	var best_bonus: float = 0.0
+	for b in _buildings:
+		if not b["alive"] or str(b["faction"]) != faction_id:
+			continue
+		best_bonus = maxf(best_bonus, float(b.get("ore_yield_bonus", 0.0)))
+	return 1.0 + best_bonus
+
+
+func get_factory_cost_mult(faction_id: String, tab: String) -> float:
+	if tab != "vehicle" and tab != "naval":
+		return 1.0
+	var best_discount: float = 0.0
+	for b in _buildings:
+		if not b["alive"] or str(b["faction"]) != faction_id:
+			continue
+		best_discount = maxf(best_discount, float(b.get("vehicle_naval_cost_discount", 0.0)))
+	return clampf(1.0 - best_discount, 0.5, 1.0)
+
+
+func get_refineries(faction_id: String) -> Array[Dictionary]:
+	var refs: Array[Dictionary] = []
+	var hqs: Array[Dictionary] = []
+	for b in _buildings:
+		if not b["alive"] or str(b["faction"]) != faction_id or not bool(b["is_refinery"]):
+			continue
+		var tid: String = str(b["type_id"])
+		if tid.find("refinery") != -1:
+			refs.append(b)
+		else:
+			hqs.append(b)
+	return refs if not refs.is_empty() else hqs
+
+
+func get_refinery_dock_pos(bid: int, slot_index: int, world: WorldManager = null) -> Vector2:
+	var b: Dictionary = get_building(bid)
+	if b.is_empty():
+		return Vector2.ZERO
+	var bp: Vector2 = b["pos"]
+	var fp: Vector2i = b.get("footprint", Vector2i(3, 2))
+	var rx: float = float(fp.x) * 0.5 + 1.05
+	var ry: float = float(fp.y) * 0.5 + 1.05
+	var offsets: Array[Vector2] = [
+		Vector2(0.0, ry),
+		Vector2(-rx, 0.4),
+		Vector2(rx, 0.4),
+		Vector2(-rx * 0.7, ry + 1.15),
+		Vector2(rx * 0.7, ry + 1.15),
+		Vector2(0.0, -ry),
+	]
+	var off: Vector2 = offsets[maxi(0, slot_index) % offsets.size()]
+	var raw: Vector2 = bp + off
+	if world == null:
+		return raw
+	var w_cell := Vector2i(
+		clampi(int(round(raw.x)), 0, world.width - 1),
+		clampi(int(round(raw.y)), 0, world.height - 1)
+	)
+	var safe: Vector2i = world.find_nearest_walkable(w_cell, 5)
+	return Vector2(float(safe.x), float(safe.y))
+
 
 

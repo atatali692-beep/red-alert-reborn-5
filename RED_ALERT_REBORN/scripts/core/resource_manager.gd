@@ -1,10 +1,12 @@
 class_name ResourceManager
 extends Node
-## Manages per-faction credit ledgers, automated Ore Harvester mining/dumping
-## loops, slow ore field regeneration, and rolling income-per-minute tracking.
+## Manages per-faction credit ledgers, Silo storage limits, Ore Purifier boosters,
+## multi-harvester docking queues, automated Gold/Gem mining loops, non-regrowing
+## Gems, and explicit harvest-patch / force-dump commands.
 
 signal credits_changed(faction_id: String, new_amount: int)
 signal ore_delivered(faction_id: String, amount: int)
+signal storage_full(faction_id: String)
 
 const MAX_CARGO: float = 500.0
 const HARVEST_RATE: float = 140.0
@@ -12,11 +14,15 @@ const UNLOAD_RATE: float = 350.0
 const REGROW_INTERVAL: float = 12.0
 const REGROW_AMOUNT: int = 24
 const REGROW_MAX_CAP: int = 680
+const STORAGE_ALERT_COOLDOWN: float = 6.0
 
 var _credits: Dictionary = {}
 var _total_earned: Dictionary = {}
 var _income_window: Dictionary = {}
 var _harvester_data: Dictionary = {}
+var _refinery_queues: Dictionary = {}
+var _claimed_ore_cells: Dictionary = {}
+var _storage_alert_timer: Dictionary = {}
 var _ore_baseline: PackedInt32Array = PackedInt32Array()
 var _regrow_timer: float = 0.0
 var _sim_time: float = 0.0
@@ -33,6 +39,9 @@ func reset(world: WorldManager, starting_credits: int, player_f: String, enemy_f
 	_total_earned.clear()
 	_income_window.clear()
 	_harvester_data.clear()
+	_refinery_queues.clear()
+	_claimed_ore_cells.clear()
+	_storage_alert_timer.clear()
 	_passive_accum.clear()
 	_regrow_timer = 0.0
 	_sim_time = 0.0
@@ -55,6 +64,19 @@ func get_credits(faction_id: String) -> int:
 
 func get_total_earned(faction_id: String) -> int:
 	return int(_total_earned.get(faction_id, 0))
+
+
+func get_storage_capacity(faction_id: String, buildings: BuildingManager) -> int:
+	if buildings == null:
+		return 0
+	return buildings.get_ore_storage_capacity(faction_id)
+
+
+func is_storage_full(faction_id: String, buildings: BuildingManager) -> bool:
+	var cap: int = get_storage_capacity(faction_id, buildings)
+	if cap <= 0:
+		return false
+	return get_credits(faction_id) >= cap
 
 
 func get_income_per_minute(faction_id: String) -> int:
@@ -114,8 +136,22 @@ func get_harvester_cargo(uid: int) -> float:
 	return float((_harvester_data[uid] as Dictionary)["cargo"])
 
 
+func get_harvester_max_cargo(uid: int, units: UnitManager = null) -> float:
+	if _harvester_data.has(uid):
+		var mc: float = float((_harvester_data[uid] as Dictionary).get("max_cargo", MAX_CARGO))
+		if mc > 1.0:
+			return mc
+	if units != null:
+		var u: Dictionary = units.get_unit(uid)
+		var u_mc: float = float(u.get("cargo_capacity", 0.0))
+		if u_mc > 1.0:
+			return u_mc
+	return MAX_CARGO
+
+
 func get_harvester_ratio(uid: int) -> float:
-	return clampf(get_harvester_cargo(uid) / MAX_CARGO, 0.0, 1.0)
+	var mc: float = get_harvester_max_cargo(uid)
+	return clampf(get_harvester_cargo(uid) / maxf(1.0, mc), 0.0, 1.0)
 
 
 func get_harvester_state(uid: int) -> String:
@@ -124,11 +160,88 @@ func get_harvester_state(uid: int) -> String:
 	return str((_harvester_data[uid] as Dictionary)["state"])
 
 
+func get_refinery_queue_size(bid: int) -> int:
+	var q: Array = _refinery_queues.get(bid, [])
+	return q.size()
+
+
+func command_harvest_cell(
+	uid: int, cell: Vector2i, world: WorldManager, units: UnitManager
+) -> bool:
+	if world == null or units == null:
+		return false
+	var u: Dictionary = units.get_unit(uid)
+	if u.is_empty() or not u["alive"] or not bool(u.get("is_harvester", false)):
+		return false
+	var target_cell: Vector2i = cell
+	if not world.in_bounds_v(target_cell) or world.get_ore_amount(target_cell.x, target_cell.y) <= 0:
+		target_cell = find_nearest_ore_cell(Vector2(float(cell.x), float(cell.y)), world)
+	if target_cell.x < 0:
+		return false
+	var hd: Dictionary = _ensure_harvester_entry(u)
+	_release_refinery_queue(uid)
+	_release_ore_claim(uid)
+	hd["ore_cell"] = target_cell
+	hd["drop_building_id"] = -1
+	hd["manual_override"] = false
+	hd["state"] = "seeking_ore"
+	_claimed_ore_cells[target_cell] = uid
+	units.issue_move_order(uid, Vector2(float(target_cell.x), float(target_cell.y)), world, false, false)
+	u["state"] = "guard"
+	return true
+
+
+func command_force_dump(
+	uid: int,
+	buildings: BuildingManager,
+	world: WorldManager,
+	units: UnitManager,
+	target_ref_id: int = -1
+) -> bool:
+	if buildings == null or world == null or units == null:
+		return false
+	var u: Dictionary = units.get_unit(uid)
+	if u.is_empty() or not u["alive"] or not bool(u.get("is_harvester", false)):
+		return false
+	var hd: Dictionary = _ensure_harvester_entry(u)
+	if float(hd["cargo"]) <= 0.1:
+		return false
+	var fac: String = str(u["faction"])
+	var drop: Dictionary = {}
+	if target_ref_id > 0:
+		var cand: Dictionary = buildings.get_building(target_ref_id)
+		if not cand.is_empty() and cand["alive"] and str(cand["faction"]) == fac and bool(cand["is_refinery"]):
+			drop = cand
+	if drop.is_empty():
+		drop = _pick_best_refinery(u["pos"], fac, buildings)
+	if drop.is_empty():
+		return false
+	_release_ore_claim(uid)
+	_release_refinery_queue(uid)
+	var bid: int = int(drop["id"])
+	hd["drop_building_id"] = bid
+	hd["manual_override"] = false
+	hd["state"] = "returning"
+	var slot_idx: int = _enqueue_refinery(bid, uid)
+	var dock_p: Vector2 = buildings.get_refinery_dock_pos(bid, slot_idx, world)
+	units.issue_move_order(uid, dock_p, world, false, false)
+	u["state"] = "guard"
+	return true
+
+
 func find_nearest_ore_cell(origin: Vector2, world: WorldManager) -> Vector2i:
-	var best_cell := Vector2i(-1, -1)
-	var best_d2: float = 1e12
+	return find_nearest_unclaimed_ore_cell(origin, world, -1)
+
+
+func find_nearest_unclaimed_ore_cell(
+	origin: Vector2, world: WorldManager, requester_uid: int = -1
+) -> Vector2i:
+	var best_unclaimed := Vector2i(-1, -1)
+	var best_u_d2: float = 1e12
+	var best_any := Vector2i(-1, -1)
+	var best_a_d2: float = 1e12
 	if world == null:
-		return best_cell
+		return best_any
 	if not world.ore_cells.is_empty():
 		for cell in world.ore_cells:
 			if world.get_ore_amount(cell.x, cell.y) <= 0:
@@ -136,10 +249,15 @@ func find_nearest_ore_cell(origin: Vector2, world: WorldManager) -> Vector2i:
 			var dx: float = float(cell.x) - origin.x
 			var dy: float = float(cell.y) - origin.y
 			var d2: float = dx * dx + dy * dy
-			if d2 < best_d2:
-				best_d2 = d2
-				best_cell = cell
-		return best_cell
+			if d2 < best_a_d2:
+				best_a_d2 = d2
+				best_any = cell
+			var claim_uid: int = int(_claimed_ore_cells.get(cell, -1))
+			if claim_uid <= 0 or claim_uid == requester_uid:
+				if d2 < best_u_d2:
+					best_u_d2 = d2
+					best_unclaimed = cell
+		return best_unclaimed if best_unclaimed.x >= 0 else best_any
 	for y in range(world.height):
 		for x in range(world.width):
 			if world.get_terrain(x, y) != WorldManager.TerrainType.ORE:
@@ -149,10 +267,10 @@ func find_nearest_ore_cell(origin: Vector2, world: WorldManager) -> Vector2i:
 			var dx: float = float(x) - origin.x
 			var dy: float = float(y) - origin.y
 			var d2: float = dx * dx + dy * dy
-			if d2 < best_d2:
-				best_d2 = d2
-				best_cell = Vector2i(x, y)
-	return best_cell
+			if d2 < best_a_d2:
+				best_a_d2 = d2
+				best_any = Vector2i(x, y)
+	return best_any
 
 
 func step(
@@ -163,10 +281,13 @@ func step(
 ) -> void:
 	_sim_time += dt
 	_prune_income_windows()
+	for fk in _storage_alert_timer.keys():
+		_storage_alert_timer[fk] = maxf(0.0, float(_storage_alert_timer[fk]) - dt)
 	_step_ore_regrowth(dt, world)
 	if world == null or units == null or buildings == null:
 		return
 
+	_prune_harvester_claims(world, units, buildings)
 	_step_passive_income(dt, buildings)
 
 	var all_units: Array[Dictionary] = units.get_all_units()
@@ -176,6 +297,25 @@ func step(
 		if not bool(u.get("is_harvester", str(u["type_id"]).find("harvester") != -1)):
 			continue
 		_step_harvester(dt, u, world, units, buildings)
+
+
+func _ensure_harvester_entry(u: Dictionary) -> Dictionary:
+	var uid: int = int(u["id"])
+	if not _harvester_data.has(uid):
+		var mc: float = float(u.get("cargo_capacity", MAX_CARGO))
+		if mc <= 1.0:
+			mc = MAX_CARGO
+		_harvester_data[uid] = {
+			"state": "seeking_ore",
+			"cargo": 0.0,
+			"max_cargo": mc,
+			"value_mult": 1.0,
+			"ore_cell": Vector2i(-1, -1),
+			"drop_building_id": -1,
+			"manual_override": false,
+			"dock_goal": Vector2(-1.0, -1.0),
+		}
+	return _harvester_data[uid]
 
 
 func _step_passive_income(dt: float, buildings: BuildingManager) -> void:
@@ -210,110 +350,264 @@ func _step_harvester(
 	buildings: BuildingManager
 ) -> void:
 	var uid: int = int(u["id"])
-	if not _harvester_data.has(uid):
-		_harvester_data[uid] = {
-			"state": "seeking_ore",
-			"cargo": 0.0,
-			"value_mult": 1.0,
-			"ore_cell": Vector2i(-1, -1),
-			"drop_building_id": -1,
-			"manual_override": false,
-		}
-	var hd: Dictionary = _harvester_data[uid]
+	var hd: Dictionary = _ensure_harvester_entry(u)
 	var pos: Vector2 = u["pos"]
 	var faction: String = str(u["faction"])
+	var max_cargo: float = float(hd["max_cargo"])
 	var h_state: String = str(hd["state"])
 
 	# Respect explicit player move command while moving; resume auto loop on arrival
 	if str(u["state"]) == "move":
 		hd["manual_override"] = true
+		_release_refinery_queue(uid)
 		return
 	if bool(hd["manual_override"]):
 		hd["manual_override"] = false
-		h_state = "returning" if float(hd["cargo"]) >= MAX_CARGO * 0.9 else "seeking_ore"
+		h_state = "returning" if float(hd["cargo"]) >= max_cargo * 0.9 else "seeking_ore"
 		hd["state"] = h_state
 
 	if h_state == "seeking_ore":
-		var ore_cell: Vector2i = hd["ore_cell"]
-		if not world.in_bounds_v(ore_cell) or world.get_ore_amount(ore_cell.x, ore_cell.y) <= 0:
-			ore_cell = find_nearest_ore_cell(pos, world)
-			hd["ore_cell"] = ore_cell
-		if ore_cell.x < 0:
-			hd["state"] = "idle"
-			return
-		var ore_v := Vector2(float(ore_cell.x), float(ore_cell.y))
-		if pos.distance_to(ore_v) <= 1.25:
-			hd["state"] = "harvesting"
-			u["path"] = PackedVector2Array()
-			u["path_index"] = 0
-		elif (u["path"] as PackedVector2Array).is_empty():
-			units.issue_move_order(uid, ore_v, world, false, false)
-			u["state"] = "guard"
+		_step_seeking_ore(uid, u, hd, pos, world, units, max_cargo)
 	elif h_state == "harvesting":
-		var mine_cell: Vector2i = hd["ore_cell"]
-		var avail: int = world.get_ore_amount(mine_cell.x, mine_cell.y)
-		if avail <= 0:
-			if float(hd["cargo"]) >= MAX_CARGO * 0.5:
-				hd["state"] = "returning"
-			else:
-				hd["ore_cell"] = Vector2i(-1, -1)
-				hd["state"] = "seeking_ore"
-			return
-		var gm: Node = _game_manager if _game_manager != null else Services.game_manager(self)
-		var h_spd_mult: float = 1.0
-		if gm != null and gm.has_method("get_faction_bonus_value"):
-			h_spd_mult = float(gm.call("get_faction_bonus_value", faction, "harvest_speed_mult", 1.0))
-		var want: float = minf(HARVEST_RATE * h_spd_mult * dt, MAX_CARGO - float(hd["cargo"]))
-		var taken: int = mini(avail, maxi(1, int(ceil(want))))
-		var cell_mult: float = world.get_ore_value_mult(mine_cell.x, mine_cell.y)
-		world.set_ore_amount(mine_cell.x, mine_cell.y, avail - taken)
-		hd["cargo"] = minf(MAX_CARGO, float(hd["cargo"]) + float(taken))
-		hd["value_mult"] = maxf(float(hd.get("value_mult", 1.0)), cell_mult)
-		u["walk_phase"] = float(u["walk_phase"]) + dt * 6.0
-		if float(hd["cargo"]) >= MAX_CARGO - 0.1:
-			hd["state"] = "returning"
+		_step_harvesting(dt, uid, u, hd, faction, world, max_cargo)
 	elif h_state == "returning":
-		var drop: Dictionary = buildings.get_nearest_refinery(pos, faction)
-		if drop.is_empty():
-			hd["state"] = "idle"
-			return
-		var d_pos: Vector2 = drop["pos"]
-		var fp: Vector2i = drop["footprint"]
-		var dock_dist: float = float(maxi(fp.x, fp.y)) * 0.65 + 1.15
-		if pos.distance_to(d_pos) <= dock_dist:
-			hd["state"] = "unloading"
-			hd["drop_building_id"] = int(drop["id"])
-			u["path"] = PackedVector2Array()
-			u["path_index"] = 0
-		elif (u["path"] as PackedVector2Array).is_empty():
-			var dock_cell: Vector2i = buildings.get_spawn_cell_near(int(drop["id"]), world)
-			units.issue_move_order(uid, Vector2(float(dock_cell.x), float(dock_cell.y)), world)
-			u["state"] = "guard"
+		_step_returning(uid, u, hd, pos, faction, world, units, buildings)
 	elif h_state == "unloading":
-		var cargo: float = float(hd["cargo"])
-		if cargo <= 0.1:
-			hd["cargo"] = 0.0
-			hd["value_mult"] = 1.0
-			hd["state"] = "seeking_ore"
-			return
-		var dumped: int = mini(int(ceil(cargo)), maxi(1, int(ceil(UNLOAD_RATE * dt))))
-		hd["cargo"] = maxf(0.0, cargo - float(dumped))
-		var gm_u: Node = _game_manager if _game_manager != null else Services.game_manager(self)
-		var yield_mult: float = 1.0
-		if gm_u != null and gm_u.has_method("get_faction_bonus_value"):
-			yield_mult = float(gm_u.call("get_faction_bonus_value", faction, "ore_yield_mult", 1.0))
-		var gem_mult: float = float(hd.get("value_mult", 1.0))
-		var credited: int = maxi(1, int(round(float(dumped) * yield_mult * gem_mult)))
-		add_credits(faction, credited)
-		ore_delivered.emit(faction, credited)
+		_step_unloading(dt, uid, u, hd, faction, buildings)
 	elif h_state == "idle":
-		if float(hd["cargo"]) >= MAX_CARGO * 0.8:
+		if float(hd["cargo"]) >= max_cargo * 0.8:
 			hd["state"] = "returning"
 		else:
-			var next_ore: Vector2i = find_nearest_ore_cell(pos, world)
+			var next_ore: Vector2i = find_nearest_unclaimed_ore_cell(pos, world, uid)
 			if next_ore.x >= 0:
 				hd["ore_cell"] = next_ore
+				_claimed_ore_cells[next_ore] = uid
 				hd["state"] = "seeking_ore"
+
+
+func _step_seeking_ore(
+	uid: int,
+	u: Dictionary,
+	hd: Dictionary,
+	pos: Vector2,
+	world: WorldManager,
+	units: UnitManager,
+	_max_cargo: float
+) -> void:
+	_release_refinery_queue(uid)
+	var ore_cell: Vector2i = hd["ore_cell"]
+	if not world.in_bounds_v(ore_cell) or world.get_ore_amount(ore_cell.x, ore_cell.y) <= 0:
+		_release_ore_claim(uid)
+		ore_cell = find_nearest_unclaimed_ore_cell(pos, world, uid)
+		hd["ore_cell"] = ore_cell
+		if ore_cell.x >= 0:
+			_claimed_ore_cells[ore_cell] = uid
+	if ore_cell.x < 0:
+		hd["state"] = "idle"
+		return
+	var ore_v := Vector2(float(ore_cell.x), float(ore_cell.y))
+	if pos.distance_to(ore_v) <= 1.35:
+		hd["state"] = "harvesting"
+		u["path"] = PackedVector2Array()
+		u["path_index"] = 0
+	elif (u["path"] as PackedVector2Array).is_empty():
+		units.issue_move_order(uid, ore_v, world, false, false)
+		u["state"] = "guard"
+
+
+func _step_harvesting(
+	dt: float,
+	uid: int,
+	u: Dictionary,
+	hd: Dictionary,
+	faction: String,
+	world: WorldManager,
+	max_cargo: float
+) -> void:
+	var mine_cell: Vector2i = hd["ore_cell"]
+	var avail: int = world.get_ore_amount(mine_cell.x, mine_cell.y)
+	if avail <= 0:
+		_release_ore_claim(uid)
+		if float(hd["cargo"]) >= max_cargo * 0.5:
+			hd["state"] = "returning"
+		else:
+			hd["ore_cell"] = Vector2i(-1, -1)
+			hd["state"] = "seeking_ore"
+		return
+	var gm: Node = _game_manager if _game_manager != null else Services.game_manager(self)
+	var h_spd_mult: float = float(u.get("harvest_mult", 1.0))
+	if gm != null and gm.has_method("get_faction_bonus_value"):
+		h_spd_mult *= float(gm.call("get_faction_bonus_value", faction, "harvest_speed_mult", 1.0))
+	var want: float = minf(HARVEST_RATE * h_spd_mult * dt, max_cargo - float(hd["cargo"]))
+	var taken: int = mini(avail, maxi(1, int(ceil(want))))
+	var cell_mult: float = world.get_ore_value_mult(mine_cell.x, mine_cell.y)
+	world.set_ore_amount(mine_cell.x, mine_cell.y, avail - taken)
+	hd["cargo"] = minf(max_cargo, float(hd["cargo"]) + float(taken))
+	hd["value_mult"] = maxf(float(hd.get("value_mult", 1.0)), cell_mult)
+	u["walk_phase"] = float(u["walk_phase"]) + dt * 6.0
+	if float(hd["cargo"]) >= max_cargo - 0.1:
+		_release_ore_claim(uid)
+		hd["drop_building_id"] = -1
+		hd["state"] = "returning"
+
+
+func _step_returning(
+	uid: int,
+	u: Dictionary,
+	hd: Dictionary,
+	pos: Vector2,
+	faction: String,
+	world: WorldManager,
+	units: UnitManager,
+	buildings: BuildingManager
+) -> void:
+	var drop_id: int = int(hd.get("drop_building_id", -1))
+	var drop: Dictionary = buildings.get_building(drop_id) if drop_id > 0 else {}
+	if drop.is_empty() or not drop["alive"] or str(drop["faction"]) != faction or not bool(drop["is_refinery"]):
+		_release_refinery_queue(uid)
+		drop = _pick_best_refinery(pos, faction, buildings)
+		drop_id = int(drop.get("id", -1))
+		hd["drop_building_id"] = drop_id
+	if drop.is_empty():
+		hd["state"] = "idle"
+		return
+	var slot_idx: int = _enqueue_refinery(drop_id, uid)
+	var dock_pos: Vector2 = buildings.get_refinery_dock_pos(drop_id, slot_idx, world)
+	var dist_dock: float = pos.distance_to(dock_pos)
+	var d_pos: Vector2 = drop["pos"]
+	var fp: Vector2i = drop["footprint"]
+	var dock_dist: float = float(maxi(fp.x, fp.y)) * 0.65 + 1.15
+	if slot_idx == 0 and (dist_dock <= 1.25 or pos.distance_to(d_pos) <= dock_dist):
+		hd["state"] = "unloading"
+		hd["dock_goal"] = Vector2(-1.0, -1.0)
+		u["path"] = PackedVector2Array()
+		u["path_index"] = 0
+		return
+	var prev_goal: Vector2 = hd.get("dock_goal", Vector2(-1.0, -1.0))
+	var goal_changed: bool = prev_goal.x < 0.0 or prev_goal.distance_to(dock_pos) > 0.6
+	if (u["path"] as PackedVector2Array).is_empty() and dist_dock > 0.65:
+		hd["dock_goal"] = dock_pos
+		units.issue_move_order(uid, dock_pos, world, false, false)
+		u["state"] = "guard"
+	elif goal_changed and dist_dock > 0.65:
+		hd["dock_goal"] = dock_pos
+		units.issue_move_order(uid, dock_pos, world, false, false)
+		u["state"] = "guard"
+
+
+func _step_unloading(
+	dt: float,
+	uid: int,
+	u: Dictionary,
+	hd: Dictionary,
+	faction: String,
+	buildings: BuildingManager
+) -> void:
+	var cargo: float = float(hd["cargo"])
+	if cargo <= 0.1:
+		hd["cargo"] = 0.0
+		hd["value_mult"] = 1.0
+		hd["drop_building_id"] = -1
+		_release_refinery_queue(uid)
+		hd["state"] = "seeking_ore"
+		return
+	var gm_u: Node = _game_manager if _game_manager != null else Services.game_manager(self)
+	var sub_yield: float = 1.0
+	if gm_u != null and gm_u.has_method("get_faction_bonus_value"):
+		sub_yield = float(gm_u.call("get_faction_bonus_value", faction, "ore_yield_mult", 1.0))
+	var bld_yield: float = buildings.get_ore_yield_building_mult(faction)
+	var gem_mult: float = float(hd.get("value_mult", 1.0))
+	var mult_total: float = sub_yield * bld_yield * gem_mult
+	var u_rate_mult: float = float(u.get("unload_mult", 1.0))
+	var want_dump: float = minf(cargo, maxf(1.0, UNLOAD_RATE * u_rate_mult * dt))
+	var est_credits: int = maxi(1, int(round(want_dump * mult_total)))
+	var cap: int = get_storage_capacity(faction, buildings)
+	if cap > 0:
+		var headroom: int = cap - get_credits(faction)
+		if headroom <= 0:
+			_notify_storage_full(faction)
+			return
+		if est_credits > headroom:
+			est_credits = headroom
+			want_dump = minf(cargo, float(est_credits) / maxf(0.1, mult_total))
+	hd["cargo"] = maxf(0.0, cargo - want_dump)
+	add_credits(faction, est_credits)
+	ore_delivered.emit(faction, est_credits)
+
+
+func _pick_best_refinery(
+	pos: Vector2, faction_id: String, buildings: BuildingManager
+) -> Dictionary:
+	var refs: Array[Dictionary] = buildings.get_refineries(faction_id)
+	var best: Dictionary = {}
+	var best_score: float = 1e12
+	for r in refs:
+		var r_id: int = int(r["id"])
+		var score: float = pos.distance_to(r["pos"]) + float(get_refinery_queue_size(r_id)) * 4.5
+		if score < best_score:
+			best_score = score
+			best = r
+	return best
+
+
+func _enqueue_refinery(bid: int, uid: int) -> int:
+	if not _refinery_queues.has(bid):
+		_refinery_queues[bid] = []
+	var q: Array = _refinery_queues[bid]
+	var existing: int = q.find(uid)
+	if existing >= 0:
+		return existing
+	q.append(uid)
+	return q.size() - 1
+
+
+func _release_refinery_queue(uid: int) -> void:
+	for bid_k in _refinery_queues.keys():
+		var q: Array = _refinery_queues[bid_k]
+		var idx: int = q.find(uid)
+		if idx >= 0:
+			q.remove_at(idx)
+
+
+func _release_ore_claim(uid: int) -> void:
+	var drop_cells: Array[Vector2i] = []
+	for cell_k in _claimed_ore_cells.keys():
+		if int(_claimed_ore_cells[cell_k]) == uid:
+			drop_cells.append(cell_k)
+	for dc in drop_cells:
+		_claimed_ore_cells.erase(dc)
+
+
+func _prune_harvester_claims(
+	world: WorldManager, units: UnitManager, buildings: BuildingManager
+) -> void:
+	var stale_cells: Array[Vector2i] = []
+	for ck in _claimed_ore_cells.keys():
+		var uid: int = int(_claimed_ore_cells[ck])
+		var u: Dictionary = units.get_unit(uid)
+		if u.is_empty() or not u["alive"] or world.get_ore_amount(ck.x, ck.y) <= 0:
+			stale_cells.append(ck)
+	for sc in stale_cells:
+		_claimed_ore_cells.erase(sc)
+
+	for bk in _refinery_queues.keys():
+		var b: Dictionary = buildings.get_building(int(bk))
+		var q: Array = _refinery_queues[bk]
+		if b.is_empty() or not b["alive"]:
+			q.clear()
+			continue
+		for idx in range(q.size() - 1, -1, -1):
+			var h_uid: int = int(q[idx])
+			var hu: Dictionary = units.get_unit(h_uid)
+			if hu.is_empty() or not hu["alive"]:
+				q.remove_at(idx)
+
+
+func _notify_storage_full(faction_id: String) -> void:
+	if float(_storage_alert_timer.get(faction_id, 0.0)) > 0.0:
+		return
+	_storage_alert_timer[faction_id] = STORAGE_ALERT_COOLDOWN
+	storage_full.emit(faction_id)
 
 
 func _step_ore_regrowth(dt: float, world: WorldManager) -> void:
@@ -325,6 +619,8 @@ func _step_ore_regrowth(dt: float, world: WorldManager) -> void:
 	_regrow_timer = 0.0
 	if not world.ore_cells.is_empty():
 		for cell in world.ore_cells:
+			if world.get_ore_type(cell.x, cell.y) == WorldManager.ORE_GEMS:
+				continue
 			var idx: int = cell.y * world.width + cell.x
 			var base_amt: int = int(_ore_baseline[idx])
 			if base_amt <= 0:
@@ -336,6 +632,8 @@ func _step_ore_regrowth(dt: float, world: WorldManager) -> void:
 		return
 	for y in range(world.height):
 		for x in range(world.width):
+			if world.get_ore_type(x, y) == WorldManager.ORE_GEMS:
+				continue
 			var idx: int = y * world.width + x
 			var base_amt: int = int(_ore_baseline[idx])
 			if base_amt <= 0:

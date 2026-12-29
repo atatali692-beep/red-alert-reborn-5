@@ -37,6 +37,9 @@ func _ready() -> void:
 			"flight_time": 0.5,
 			"arc_height": 0.0,
 			"z_height": 0.0,
+			"start_z": 0.0,
+			"target_z": 0.0,
+			"target_layers": ["ground"],
 			"homing": false,
 			"trail_timer": 0.0,
 			"chain_count": 0,
@@ -74,7 +77,9 @@ func spawn(
 	faction: String,
 	weapon: Dictionary,
 	p_owner_id: int = -1,
-	p_damage_mult: float = 1.0
+	p_damage_mult: float = 1.0,
+	p_start_z: float = 0.0,
+	p_target_z: float = 0.0
 ) -> void:
 	for p in _pool:
 		if bool(p["active"]):
@@ -99,7 +104,10 @@ func spawn(
 		p["age"] = 0.0
 		p["flight_time"] = maxf(0.06, dist / spd)
 		p["arc_height"] = maxf(0.0, float(weapon.get("arc_height", 0.0)))
-		p["z_height"] = 0.0
+		p["start_z"] = p_start_z
+		p["target_z"] = p_target_z
+		p["z_height"] = p_start_z
+		p["target_layers"] = (weapon.get("target_layers", ["ground"]) as Array).duplicate()
 		p["homing"] = bool(weapon.get("homing", false))
 		p["trail_timer"] = 0.0
 		p["chain_count"] = maxi(0, int(weapon.get("chain_count", 0)))
@@ -131,15 +139,18 @@ func step(
 				var tu: Dictionary = units.get_unit(tid)
 				if not tu.is_empty() and tu["alive"]:
 					p["target_pos"] = tu["pos"]
+					p["target_z"] = float(tu.get("altitude", 0.0))
 			elif tk == "building":
 				var tb: Dictionary = buildings.get_building(tid)
 				if not tb.is_empty() and tb["alive"]:
 					p["target_pos"] = tb["pos"]
+					p["target_z"] = 0.0
 		p["age"] = float(p["age"]) + dt
 		var t: float = clampf(float(p["age"]) / float(p["flight_time"]), 0.0, 1.0)
 		p["pos"] = (p["start_pos"] as Vector2).lerp(p["target_pos"], t)
 		var arc_h: float = float(p.get("arc_height", 0.0))
-		p["z_height"] = 4.0 * arc_h * t * (1.0 - t)
+		var base_z: float = lerpf(float(p.get("start_z", 0.0)), float(p.get("target_z", 0.0)), t)
+		p["z_height"] = base_z + 4.0 * arc_h * t * (1.0 - t)
 		var ptype_s: String = str(p.get("projectile_type", ""))
 		if (bool(p.get("homing", false)) or ptype_s == "torpedo") and effects != null:
 			p["trail_timer"] = float(p.get("trail_timer", 0.0)) + dt
@@ -176,6 +187,7 @@ func _detonate(
 	var s_effect: String = str(p.get("status_effect", ""))
 	var s_dur: float = float(p.get("status_duration", 0.0))
 	var s_dps: float = float(p.get("status_dps", 0.0))
+	var t_layers: Array = p.get("target_layers", ["ground"])
 
 	# Friendly support / heal beam branch
 	if bool(p.get("target_friendly", false)):
@@ -198,7 +210,7 @@ func _detonate(
 	else:
 		var escale: float = 0.55 if ptype == "rail_bolt" else 0.9
 		effects.spawn_explosion(impact_pos, escale, p["color"])
-	if splash >= 0.80:
+	if splash >= 0.80 and t_layers.has("ground"):
 		effects.spawn_crater(impact_pos, 0.72)
 
 	var prone_mult: float = float(warhead.get("prone_mult", 0.55))
@@ -206,32 +218,33 @@ func _detonate(
 	if splash > 0.05:
 		_apply_splash_units(
 			impact_pos, splash, weapon_id, attacker_faction, owner_id, dmg_mult, prone_mult,
-			reg, units, spatial_hash, s_effect, s_dur, s_dps
+			reg, units, spatial_hash, t_layers, s_effect, s_dur, s_dps
 		)
-		for b in buildings.get_all_buildings():
-			if not b["alive"] or str(b["faction"]) == attacker_faction:
-				continue
-			var fp: Vector2i = b.get("footprint", Vector2i(2, 2))
-			var b_rad: float = float(maxi(fp.x, fp.y)) * 0.55 + 0.35
-			var db: float = impact_pos.distance_to(b["pos"])
-			if db <= splash + b_rad:
-				var falloff_b: float = maxf(0.0, db - b_rad * 0.45) / maxf(0.4, splash + 0.6)
-				var b_armor: String = str(b["armor"])
-				var dmg_b: float = float(
-					reg.call("compute_damage", weapon_id, b_armor, falloff_b)
-				) * dmg_mult
-				if s_effect == "emp" and s_dur > 0.0:
-					buildings.apply_emp(int(b["id"]), s_dur)
-				if bool(warhead.get("clear_garrison", false)):
-					buildings.clear_garrison(int(b["id"]), units, b.get("world_ref", null), 65.0)
-				if buildings.apply_damage(int(b["id"]), dmg_b, units, b.get("world_ref", null)) and owner_id > 0:
-					units.award_xp(owner_id, BUILDING_KILL_XP)
+		if t_layers.has("ground"):
+			for b in buildings.get_all_buildings():
+				if not b["alive"] or str(b["faction"]) == attacker_faction:
+					continue
+				var fp: Vector2i = b.get("footprint", Vector2i(2, 2))
+				var b_rad: float = float(maxi(fp.x, fp.y)) * 0.55 + 0.35
+				var db: float = impact_pos.distance_to(b["pos"])
+				if db <= splash + b_rad:
+					var falloff_b: float = maxf(0.0, db - b_rad * 0.45) / maxf(0.4, splash + 0.6)
+					var b_armor: String = str(b["armor"])
+					var dmg_b: float = float(
+						reg.call("compute_damage", weapon_id, b_armor, falloff_b)
+					) * dmg_mult
+					if s_effect == "emp" and s_dur > 0.0:
+						buildings.apply_emp(int(b["id"]), s_dur)
+					if bool(warhead.get("clear_garrison", false)):
+						buildings.clear_garrison(int(b["id"]), units, b.get("world_ref", null), 65.0)
+					if buildings.apply_damage(int(b["id"]), dmg_b, units, b.get("world_ref", null)) and owner_id > 0:
+						units.award_xp(owner_id, BUILDING_KILL_XP)
 	else:
 		var t_kind: String = str(p["target_kind"])
 		var t_id: int = int(p["target_id"])
 		if t_kind == "unit":
 			var tu: Dictionary = units.get_unit(t_id)
-			if not tu.is_empty() and tu["alive"]:
+			if not tu.is_empty() and tu["alive"] and t_layers.has(str(tu.get("domain", "ground"))):
 				if impact_pos.distance_to(tu["pos"]) <= 1.65:
 					var tu_armor: String = str(tu["armor"])
 					var dmg_u: float = float(
@@ -241,7 +254,7 @@ func _detonate(
 						units.apply_status_effect(t_id, s_effect, s_dur, s_dps)
 					if units.apply_damage(t_id, dmg_u, true, prone_mult) and owner_id > 0:
 						units.award_xp(owner_id, int(tu.get("xp_value", 50)))
-		elif t_kind == "building":
+		elif t_kind == "building" and t_layers.has("ground"):
 			var tb: Dictionary = buildings.get_building(t_id)
 			if not tb.is_empty() and tb["alive"]:
 				var tb_armor: String = str(tb["armor"])
@@ -255,7 +268,7 @@ func _detonate(
 				if buildings.apply_damage(t_id, dmg_bd, units, tb.get("world_ref", null)) and owner_id > 0:
 					units.award_xp(owner_id, BUILDING_KILL_XP)
 
-	if world_ref != null and (splash > 0.05 or float(warhead.get("bridge_damage_mult", 0.0)) > 0.0):
+	if world_ref != null and t_layers.has("ground") and (splash > 0.05 or float(warhead.get("bridge_damage_mult", 0.0)) > 0.0):
 		var wh_id: String = str(p["warhead_id"])
 		var b_mult: float = float(warhead.get("bridge_damage_mult", 0.0))
 		if b_mult <= 0.0 and (wh_id == "artillery_he" or wh_id == "heavy_he" or wh_id == "incendiary_warhead"):
@@ -362,6 +375,7 @@ func _apply_splash_units(
 	reg: Node,
 	units: UnitManager,
 	spatial_hash: SpatialHash2D,
+	target_layers: Array,
 	s_effect: String = "",
 	s_dur: float = 0.0,
 	s_dps: float = 0.0
@@ -372,6 +386,8 @@ func _apply_splash_units(
 			var u: Dictionary = units.get_unit(cid)
 			if u.is_empty() or not u["alive"] or str(u["faction"]) == attacker_faction:
 				continue
+			if not target_layers.has(str(u.get("domain", "ground"))):
+				continue
 			_damage_splash_target(
 				u, impact_pos, splash, weapon_id, owner_id, dmg_mult, prone_mult, reg, units,
 				s_effect, s_dur, s_dps
@@ -379,6 +395,8 @@ func _apply_splash_units(
 		return
 	for u in units.get_all_units():
 		if not u["alive"] or str(u["faction"]) == attacker_faction:
+			continue
+		if not target_layers.has(str(u.get("domain", "ground"))):
 			continue
 		_damage_splash_target(
 			u, impact_pos, splash, weapon_id, owner_id, dmg_mult, prone_mult, reg, units,

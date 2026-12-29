@@ -233,7 +233,8 @@ func update_vision(
 		for u in units.get_all_units():
 			if not u["alive"] or str(u["faction"]) != player_faction:
 				continue
-			_stamp_circle(u["pos"], float(u.get("sight_range", 6.0)))
+			var is_air: bool = str(u.get("domain", "ground")) == "air"
+			_stamp_circle(u["pos"], float(u.get("sight_range", 6.0)), is_air)
 
 	# Merge previous visible rect so demoted cells are updated during partial R8 sync
 	if prev_rect.has_area():
@@ -268,7 +269,8 @@ func update_faction_vision(
 	if units != null:
 		for u in units.get_all_units():
 			if u["alive"] and str(u["faction"]) == faction_id:
-				_stamp_circle_into(grid, u["pos"], float(u.get("sight_range", 6.0)))
+				var is_air_f: bool = str(u.get("domain", "ground")) == "air"
+				_stamp_circle_into(grid, u["pos"], float(u.get("sight_range", 6.0)), is_air_f)
 	_faction_cells[faction_id] = grid
 
 
@@ -291,8 +293,8 @@ func count_state(target_state: int) -> int:
 	return c
 
 
-func _stamp_circle(center: Vector2, radius: float) -> void:
-	var stamp_rect: Rect2i = _stamp_circle_into(_cells, center, radius)
+func _stamp_circle(center: Vector2, radius: float, ignore_cliff_los: bool = false) -> void:
+	var stamp_rect: Rect2i = _stamp_circle_into(_cells, center, radius, ignore_cliff_los)
 	if stamp_rect.has_area():
 		if not _last_dirty_rect.has_area():
 			_last_dirty_rect = stamp_rect
@@ -300,7 +302,12 @@ func _stamp_circle(center: Vector2, radius: float) -> void:
 			_last_dirty_rect = _last_dirty_rect.merge(stamp_rect)
 
 
-func _stamp_circle_into(target: PackedByteArray, center: Vector2, radius: float) -> Rect2i:
+func _stamp_circle_into(
+	target: PackedByteArray,
+	center: Vector2,
+	radius: float,
+	ignore_cliff_los: bool = false
+) -> Rect2i:
 	var r: float = maxf(1.0, radius)
 	var r2: float = r * r
 	var min_x: int = maxi(0, int(floor(center.x - r)))
@@ -314,7 +321,7 @@ func _stamp_circle_into(target: PackedByteArray, center: Vector2, radius: float)
 		for x in range(min_x, max_x + 1):
 			var dx: float = float(x) - center.x
 			if dx * dx + dy2 <= r2:
-				if cliff_los_enabled and _world != null and not _world.has_line_of_sight(center, Vector2(float(x), float(y))):
+				if not ignore_cliff_los and cliff_los_enabled and _world != null and not _world.has_line_of_sight(center, Vector2(float(x), float(y))):
 					continue
 				target[row_off + x] = VISIBLE
 	return Rect2i(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)

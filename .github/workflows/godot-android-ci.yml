@@ -188,6 +188,12 @@ jobs:
       - name: Run Stage 21 automated GDScript tests (destructible bridges, naval fleet, stealth subs & Shipyard)
         run: godot --headless --path "${PROJECT_DIR}" -s res://tests/run_stage21_tests.gd
 
+      - name: Run Stage 22 automated GDScript tests (Airbases, aircraft, helicopters, pure AA & AirLayer)
+        run: godot --headless --path "${PROJECT_DIR}" -s res://tests/run_stage22_tests.gd
+
+      - name: Run Stage 23 automated GDScript tests (Gems, Silos, Ore Purifier, Industrial Plant, Harvester AI & Perks)
+        run: godot --headless --path "${PROJECT_DIR}" -s res://tests/run_stage23_tests.gd
+
       - name: Smoke-test main.tscn boot & all UI/renderer scripts headlessly
         run: |
           if ! grep -q 'assets/sprites/\*\.json' "${PROJECT_DIR}/export_presets.cfg"; then

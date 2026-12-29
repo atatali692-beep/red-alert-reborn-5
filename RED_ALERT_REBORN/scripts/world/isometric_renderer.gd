@@ -30,6 +30,7 @@ const WATER_SHADER_PATH: String = "res://shaders/water_animated.gdshader"
 
 const LOD_MID_ZOOM: float = 0.55
 const LOD_OVERVIEW_ZOOM: float = 0.30
+const AIR_ALTITUDE_PX: float = 42.0
 
 var world: WorldManager
 var units: UnitManager
@@ -52,6 +53,7 @@ var _synced_biome_map_id: String = ""
 
 var _time: float = 0.0
 var _draw_items: Array[Dictionary] = []
+var _air_items: Array[Dictionary] = []
 var _meta: Dictionary = {}
 var _tex_terrain: Texture2D
 var _tex_ore: Texture2D
@@ -271,6 +273,7 @@ func _draw() -> void:
 	_draw_tactical_orders()
 	_draw_building_rally_lines()
 	_draw_sorted_entities(cull_rect)
+	_draw_air_layer(cull_rect)
 	if _current_lod != LodBand.OVERVIEW:
 		_draw_projectiles()
 		_draw_effects()
@@ -470,10 +473,7 @@ func _draw_terrain(cull_rect: Rect2) -> void:
 					elif t == WorldManager.TerrainType.CLIFF:
 						src_r = r_cliff
 					elif t == WorldManager.TerrainType.RAMP:
-						var near_ns: bool = (
-							world.get_elevation(x, y - 1) != z
-							or world.get_elevation(x, y + 1) != z
-						)
+						var near_ns: bool = world.get_elevation(x, y - 1) != z or world.get_elevation(x, y + 1) != z
 						src_r = r_ramp_y if near_ns else r_ramp_x
 					else:
 						src_r = r_ore_g
@@ -502,6 +502,13 @@ func _draw_terrain(cull_rect: Rect2) -> void:
 						var is_gem: bool = world.get_ore_type(x, y) == WorldManager.ORE_GEMS
 						var ore_tint: Color = biome_mgr.get_terrain_tint(WorldManager.TerrainType.ORE, is_gem)
 						draw_texture_rect_region(_tex_ore, ore_dst, ore_src, ore_tint)
+						if is_gem and _current_lod == LodBand.FULL:
+							var gp_val: float = sin(_time * 4.5 + float(x * 7 + y * 13))
+							if gp_val > 0.25:
+								var gpos := center + Vector2(-8.0, -20.0)
+								var gcol := Color(0.76, 0.96, 1.0, clampf(gp_val, 0.35, 0.95))
+								draw_line(gpos + Vector2(-3.5, 0.0), gpos + Vector2(3.5, 0.0), gcol, 1.4)
+								draw_line(gpos + Vector2(0.0, -3.5), gpos + Vector2(0.0, 3.5), gcol, 1.4)
 
 					if show_grid_overlay:
 						var g_rect: Rect2 = r_grid_ok if world.is_cell_buildable(x, y) else r_grid_bad
@@ -668,6 +675,7 @@ func _draw_tactical_orders() -> void:
 
 func _draw_sorted_entities(cull_rect: Rect2) -> void:
 	_draw_items.clear()
+	_air_items.clear()
 	var player_f: String = Services.player_faction(self)
 	var use_fog: bool = fog != null and fog.enabled
 	if buildings != null:
@@ -681,28 +689,98 @@ func _draw_sorted_entities(cull_rect: Rect2) -> void:
 					_draw_items.append({"depth": bp.x + bp.y, "kind": "building", "data": b})
 	if units != null:
 		for u in units.get_all_units():
-			if u["alive"]:
-				if int(u.get("garrisoned_in", -1)) >= 0 or int(u.get("inside_transport", -1)) >= 0:
-					continue
-				if units.is_unit_stealthed_from(u, player_f):
-					continue
-				var up: Vector2 = u["pos"]
-				var is_enemy_u: bool = str(u["faction"]) != player_f
-				if use_fog and is_enemy_u and not fog.is_visible_world(up):
-					continue
-				if cull_rect.has_point(world.grid_to_iso(up)):
-					_draw_items.append({"depth": up.x + up.y, "kind": "unit", "data": u})
-	_draw_items.sort_custom(
-		func(a: Dictionary, b: Dictionary) -> bool:
-			return float(a["depth"]) < float(b["depth"])
-	)
-	_last_drawn_entities = _draw_items.size()
-
+			if not u["alive"] or int(u.get("garrisoned_in", -1)) >= 0 or int(u.get("inside_transport", -1)) >= 0:
+				continue
+			if units.is_unit_stealthed_from(u, player_f):
+				continue
+			var up: Vector2 = u["pos"]
+			if use_fog and str(u["faction"]) != player_f and not fog.is_visible_world(up):
+				continue
+			if str(u.get("domain", "ground")) == "air":
+				var alt_pad: float = float(u.get("altitude", 0.0)) * AIR_ALTITUDE_PX
+				if cull_rect.has_point(world.grid_to_iso(up) + Vector2(0.0, -alt_pad)):
+					_air_items.append({"depth": up.x + up.y + float(u.get("altitude", 0.0)) * 0.5, "data": u})
+			elif cull_rect.has_point(world.grid_to_iso(up)):
+				_draw_items.append({"depth": up.x + up.y, "kind": "unit", "data": u})
+	_draw_items.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["depth"]) < float(b["depth"]))
+	_last_drawn_entities = _draw_items.size() + _air_items.size()
 	for item in _draw_items:
 		if str(item["kind"]) == "building":
 			_draw_building(item["data"])
 		else:
 			_draw_unit(item["data"])
+
+
+func _draw_air_layer(_cull_rect: Rect2) -> void:
+	if _air_items.is_empty():
+		return
+	_air_items.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["depth"]) < float(b["depth"]))
+	for item in _air_items:
+		_draw_air_unit(item["data"])
+
+
+func _draw_air_unit(u: Dictionary) -> void:
+	var vis_pos: Vector2 = u["pos"]
+	if sim != null:
+		vis_pos = (u.get("prev_pos", vis_pos) as Vector2).lerp(vis_pos, sim.interpolation_alpha)
+	var ground_iso: Vector2 = world.grid_to_iso(vis_pos)
+	var alt: float = float(u.get("altitude", 0.0))
+	var air_p: Vector2 = ground_iso + Vector2(0.0, -alt * AIR_ALTITUDE_PX)
+	var team_col: Color = _get_faction_team_color(str(u["faction"]))
+	if _current_lod == LodBand.OVERVIEW:
+		draw_circle(air_p, 18.0, team_col)
+		return
+	var flash: bool = float(u["hit_flash"]) > 0.0
+	var body_col: Color = Color.WHITE if flash else team_col.lightened(0.22)
+	var trim_col: Color = Color(0.14, 0.17, 0.22)
+	var ang: float = float(u.get("facing", u["turret_angle"]))
+	var fwd := Vector2(cos(ang) - sin(ang), (cos(ang) + sin(ang)) * 0.5).normalized()
+	if fwd.length_squared() < 0.01:
+		fwd = Vector2(1.0, 0.0)
+	var right := Vector2(-fwd.y, fwd.x)
+	var mode: String = str(u.get("air_mode", "helicopter"))
+	draw_set_transform(ground_iso + Vector2(4.0, 4.0), 0.0, Vector2(1.0, 0.52))
+	draw_circle(Vector2.ZERO, maxf(10.0, 22.0 - alt * 2.5), Color(0.02, 0.03, 0.05, clampf(0.36 - alt * 0.06, 0.15, 0.36)))
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	if bool(u["selected"]):
+		draw_set_transform(air_p, 0.0, Vector2(1.0, 0.5))
+		draw_arc(Vector2.ZERO, 28.0, 0.0, TAU, 24, Color(0.30, 0.94, 0.52, 0.92), 2.2)
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	if mode == "jet":
+		var pts := PackedVector2Array([air_p + fwd * 24.0, air_p - fwd * 8.0 + right * 20.0, air_p - fwd * 17.0 + right * 5.0, air_p - fwd * 17.0 - right * 5.0, air_p - fwd * 8.0 - right * 20.0])
+		draw_colored_polygon(pts, body_col)
+		draw_polyline(pts + PackedVector2Array([pts[0]]), trim_col, 1.8)
+		draw_circle(air_p + fwd * 7.0, 4.2, Color(0.75, 0.94, 1.0, 0.92))
+		if alt > 0.25:
+			draw_circle(air_p - fwd * 19.0, 4.0 + 1.5 * sin(_time * 28.0), Color(1.0, 0.58, 0.16, 0.85))
+	elif mode == "airship":
+		var hull_pts := PackedVector2Array([air_p + fwd * 30.0, air_p + fwd * 12.0 + right * 14.0, air_p - fwd * 24.0 + right * 11.0, air_p - fwd * 30.0, air_p - fwd * 24.0 - right * 11.0, air_p + fwd * 12.0 - right * 14.0])
+		draw_colored_polygon(hull_pts, body_col.darkened(0.08))
+		draw_polyline(hull_pts + PackedVector2Array([hull_pts[0]]), trim_col, 2.2)
+		draw_line(air_p - fwd * 18.0, air_p + fwd * 20.0, Color(0.95, 0.82, 0.30, 0.85), 2.5)
+	else:
+		var heli_pts := PackedVector2Array([air_p + fwd * 19.0, air_p + right * 8.0, air_p - fwd * 21.0 + right * 3.0, air_p - fwd * 21.0 - right * 3.0, air_p - right * 8.0])
+		draw_colored_polygon(heli_pts, body_col)
+		draw_polyline(heli_pts + PackedVector2Array([heli_pts[0]]), trim_col, 1.8)
+		if mode == "transport_heli":
+			draw_circle(air_p - fwd * 2.0, 7.0, Color(0.92, 0.78, 0.32, 0.85))
+		var r_ang: float = _time * (26.0 if alt > 0.15 else 2.5)
+		var r_vec := Vector2(cos(r_ang), sin(r_ang) * 0.5) * 24.0
+		var r_vec2 := Vector2(-sin(r_ang), cos(r_ang) * 0.5) * 24.0
+		draw_line(air_p - r_vec, air_p + r_vec, Color(0.86, 0.90, 0.96, 0.72), 2.2)
+		draw_line(air_p - r_vec2, air_p + r_vec2, Color(0.86, 0.90, 0.96, 0.55), 1.8)
+	var hp_r: float = clampf(float(u["hp"]) / maxf(1.0, float(u["max_hp"])), 0.0, 1.0)
+	_draw_health_bar(air_p + Vector2(0.0, -28.0), 38.0, hp_r, bool(u["selected"]))
+	draw_circle(air_p + Vector2(-23.0, -26.0), 3.4, team_col)
+	var rank: int = int(u.get("veterancy", 0))
+	if rank > 0:
+		_draw_veterancy_badge(air_p + Vector2(23.0, -26.0), rank)
+	var max_a: int = int(u.get("max_ammo", 0))
+	if max_a > 0:
+		var cur_a: int = int(u.get("ammo", 0))
+		for ai in range(max_a):
+			var pip_c := Color(0.98, 0.84, 0.24, 0.95) if ai < cur_a else Color(0.22, 0.24, 0.28, 0.75)
+			draw_circle(air_p + Vector2(-float(max_a - 1) * 4.0 + float(ai) * 8.0, -33.0), 2.6, pip_c)
 
 
 func _draw_building(b: Dictionary) -> void:
@@ -711,12 +789,7 @@ func _draw_building(b: Dictionary) -> void:
 	if _current_lod == LodBand.OVERVIEW:
 		var ov_col: Color = _get_faction_team_color(str(b["faction"]))
 		var sz_b: float = float(maxi(fp.x, fp.y)) * 34.0
-		var pts := PackedVector2Array([
-			p + Vector2(0.0, -sz_b * 0.55),
-			p + Vector2(sz_b, 0.0),
-			p + Vector2(0.0, sz_b * 0.55),
-			p + Vector2(-sz_b, 0.0),
-		])
+		var pts := PackedVector2Array([p + Vector2(0.0, -sz_b * 0.55), p + Vector2(sz_b, 0.0), p + Vector2(0.0, sz_b * 0.55), p + Vector2(-sz_b, 0.0)])
 		draw_colored_polygon(pts, ov_col)
 		return
 	var style: String = str(b["visual_style"])
@@ -790,8 +863,13 @@ func _draw_building(b: Dictionary) -> void:
 		draw_circle(dish_c + arm, 3.0, r_col)
 	elif bool(b.get("is_refinery", false)) and build_prog >= 0.99:
 		var dump_pulse: float = 0.40 + 0.60 * absf(sin(anim_phase * 2.8))
-		var bay_p: Vector2 = p + Vector2(float(fp.x) * 10.0, -10.0)
-		draw_circle(bay_p, 5.5, Color(0.98, 0.78, 0.18, dump_pulse * 0.75))
+		draw_circle(p + Vector2(float(fp.x) * 10.0, -10.0), 5.5, Color(0.98, 0.78, 0.18, dump_pulse * 0.75))
+	elif bool(b.get("is_silo", false)) and build_prog >= 0.99 and resources != null:
+		var cap_f: int = resources.get_storage_capacity(str(b["faction"]), buildings)
+		var fill_r: float = clampf(float(resources.get_credits(str(b["faction"]))) / maxf(1.0, float(cap_f)), 0.0, 1.0) if cap_f > 0 else 0.0
+		var g_col := Color(0.98, 0.34, 0.22, 0.92) if fill_r >= 0.95 else Color(0.96, 0.80, 0.22, 0.90)
+		draw_rect(Rect2(p.x - 10.0, p.y - dh * 0.48, 20.0, 4.0), Color(0.08, 0.08, 0.10, 0.85))
+		draw_rect(Rect2(p.x - 9.0, p.y - dh * 0.48 + 1.0, 18.0 * fill_r, 2.0), g_col)
 
 	# Damage state visual warning overlays (cracks / fire glow)
 	if dmg_state != "intact" and _current_lod == LodBand.FULL:
@@ -817,22 +895,8 @@ func _draw_building(b: Dictionary) -> void:
 		draw_arc(Vector2.ZERO, rad_px, 0.0, TAU, 40, ring_col, 2.0)
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
-	if (
-		not str(b.get("weapon_id", "")).is_empty()
-		and int(b.get("power_delta", 0)) < 0
-		and buildings != null
-		and bool(buildings.get_power_balance(str(b["faction"]))["low_power"])
-		and ThemeDB.fallback_font != null
-	):
-		draw_string(
-			ThemeDB.fallback_font,
-			p + Vector2(-28.0, -dh * 0.82),
-			"LOW PWR",
-			HORIZONTAL_ALIGNMENT_LEFT,
-			-1,
-			11,
-			Color(1.0, 0.72, 0.18, 0.95)
-		)
+	if not wid.is_empty() and int(b.get("power_delta", 0)) < 0 and b_low_pwr and ThemeDB.fallback_font != null:
+		draw_string(ThemeDB.fallback_font, p + Vector2(-28.0, -dh * 0.82), "LOW PWR", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1.0, 0.72, 0.18, 0.95))
 
 	_draw_health_bar(
 		p + Vector2(0.0, -dh * 0.68),
@@ -966,6 +1030,14 @@ func _draw_unit(u: Dictionary) -> void:
 
 		var v_rank: int = int(u.get("veterancy", 0))
 		_draw_health_bar(p + Vector2(0.0, -52.0), 42.0, v_hp_r, selected)
+		var max_sh: float = float(u.get("max_shield", 0.0))
+		if max_sh > 0.0:
+			var sh_r: float = clampf(float(u.get("shield", 0.0)) / max_sh, 0.0, 1.0)
+			_draw_shield_bar(p + Vector2(0.0, -57.0), 42.0, sh_r, selected)
+			if sh_r > 0.05 and _current_lod == LodBand.FULL:
+				draw_set_transform(p + Vector2(0.0, -10.0), 0.0, Vector2(1.0, 0.5))
+				draw_arc(Vector2.ZERO, 30.0, 0.0, TAU, 20, Color(0.32, 0.88, 1.0, 0.28 + 0.14 * sin(_time * 5.0)), 1.8)
+				draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 		draw_circle(p + Vector2(-26.0, -50.0), 3.6, team_col)
 		if bool(u.get("is_harvester", str(u["type_id"]).find("harvester") != -1)) and resources != null:
 			var cargo_r: float = resources.get_harvester_ratio(int(u["id"]))
@@ -1058,23 +1130,24 @@ func _draw_health_bar(pos: Vector2, width_px: float, ratio: float, always_show: 
 		bar_col = Color(0.22, 0.82, 0.45)
 	elif clamped > 0.28:
 		bar_col = Color(0.96, 0.72, 0.16)
-	var fill_rect := Rect2(
-		r_bg.position.x + 1.0,
-		r_bg.position.y + 1.0,
-		(width_px - 2.0) * clamped,
-		2.5
-	)
+	var fill_rect := Rect2(r_bg.position.x + 1.0, r_bg.position.y + 1.0, (width_px - 2.0) * clamped, 2.5)
 	draw_rect(fill_rect, bar_col)
+
+
+func _draw_shield_bar(pos: Vector2, width_px: float, ratio: float, always_show: bool) -> void:
+	var clamped: float = clampf(ratio, 0.0, 1.0)
+	if not always_show and clamped >= 0.999:
+		return
+	var r_bg := Rect2(pos.x - width_px * 0.5, pos.y, width_px, 4.0)
+	draw_rect(r_bg, Color(0.05, 0.09, 0.14, 0.85))
+	draw_rect(Rect2(r_bg.position.x + 1.0, r_bg.position.y + 1.0, (width_px - 2.0) * clamped, 2.0), Color(0.32, 0.88, 1.0))
 
 
 func _draw_cargo_bar(pos: Vector2, width_px: float, ratio: float) -> void:
 	var clamped: float = clampf(ratio, 0.0, 1.0)
 	var r_bg := Rect2(pos.x - width_px * 0.5, pos.y, width_px, 4.0)
 	draw_rect(r_bg, Color(0.08, 0.07, 0.04, 0.85))
-	var fill := Rect2(
-		r_bg.position.x + 1.0, r_bg.position.y + 1.0, (width_px - 2.0) * clamped, 2.0
-	)
-	draw_rect(fill, Color(0.96, 0.78, 0.22))
+	draw_rect(Rect2(r_bg.position.x + 1.0, r_bg.position.y + 1.0, (width_px - 2.0) * clamped, 2.0), Color(0.96, 0.78, 0.22))
 
 
 func _draw_building_rally_lines() -> void:
@@ -1275,6 +1348,13 @@ func _draw_effects() -> void:
 			draw_set_transform(p + Vector2(0.0, 10.0), 0.0, Vector2(1.0, 0.5))
 			draw_arc(Vector2.ZERO, lerpf(8.0, 26.0, t) * s, 0.0, TAU, 20, col, 2.2)
 			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		elif kind == "air_crash":
+			var start_alt: float = float(e.get("altitude", 1.5)) * AIR_ALTITUDE_PX
+			var fall_y: float = lerpf(start_alt, 0.0, t * t)
+			var spin_x: float = sin(t * 14.0) * 14.0 * (1.0 - t * 0.35)
+			var crash_p: Vector2 = world.grid_to_iso(e["pos"]) + Vector2(spin_x, -fall_y)
+			draw_circle(crash_p, 8.0 * s, Color(0.18, 0.16, 0.16, 0.92))
+			draw_circle(crash_p + Vector2(-spin_x * 0.25, -5.0), 5.5 * s, Color(1.0, 0.45, 0.12, 0.88))
 
 
 func _init_water_shader_overlay() -> void:
@@ -1368,15 +1448,8 @@ func _draw_fog_overlay(cull_rect: Rect2) -> void:
 			var map_key := Vector3i(world.width, world.height, world.max_elevation)
 			if map_key != _fog_bounds_key:
 				var wb: Rect2 = world.get_world_iso_bounds().grow(140.0)
-				_fog_node.polygon = PackedVector2Array([
-					wb.position,
-					Vector2(wb.end.x, wb.position.y),
-					wb.end,
-					Vector2(wb.position.x, wb.end.y),
-				])
-				_fog_mat.set_shader_parameter(
-					"map_size", Vector2(float(world.width), float(world.height))
-				)
+				_fog_node.polygon = PackedVector2Array([wb.position, Vector2(wb.end.x, wb.position.y), wb.end, Vector2(wb.position.x, wb.end.y)])
+				_fog_mat.set_shader_parameter("map_size", Vector2(float(world.width), float(world.height)))
 				_fog_bounds_key = map_key
 			_fog_mat.set_shader_parameter("fog_tex", ftex)
 			_fog_mat.set_shader_parameter("fog_enabled", 1.0)

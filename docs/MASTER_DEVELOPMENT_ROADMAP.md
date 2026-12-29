@@ -162,6 +162,7 @@
 ### Phase E — Strategic Depth, Superweapons & True AI
 
 #### Stage 23 — Economy Depth (Gems, Silos, Boosters & Harvester AI)
+- **Status (`2026-12-29`):** **IMPLEMENTED & LOCALLY VERIFIED (Godot 4.8 Stable `45/45`, `gdlint` PASS, `validate_assets` PASS; remote CI pending push)** — see `docs/STAGE23_REPORT.md`.
 - **Action:** **Upgrade** `ResourceManager` & economic buildings.
 - **Deliverables:** High-yield **Gem fields**, Ore Silos/Storage rules, **Ore Purifier (`+25%`)**, **Industrial Plant (`-25%` vehicle/naval cost)**, multi-harvester docking slots/anti-jam queue, faction-differentiated harvesters (Aegis shielded/fast miner vs Iron Pact armored gun-miner), explicit harvest-patch / force-dump commands.
 - **Dependencies:** Stage 19, 20.
@@ -265,6 +266,6 @@
 ## Stage Summary & Realistic Scope Assessment
 
 - **Total Roadmap Stages:** **35 stages** (Stages 1–9 historical slice + **26 roadmap stages**, Stages 10 through 35).
-- **Implemented & Verified (`2026-12-29`):** **Stages 1–18** (`VERIFIED` in GitHub Actions Run `52595335589`, `fcefa73c8f`) + **Stages 19–21** (`0.21.0-stage21`, locally verified across all 19 Godot 4.8 suites `575/575` + `gdlint` + `validate_assets.py` + smoke boot; remote CI pending push).
-- **Remaining Roadmap:** **14 stages** (**22 through 35**).
-- **Current Gate:** **Stopped after Stage 21** — do **NOT** start Stage 22 without explicit Project Owner approval.
+- **Implemented & Verified (`2026-12-29`):** **Stages 1–18** (`VERIFIED` in GitHub Actions Run `52595335589`, `fcefa73c8f`) + **Stages 19–22** (`0.22.0-stage22`, locally verified across all 20 Godot 4.8 suites `617/617` + `gdlint` + `validate_assets.py` + smoke boot; remote CI pending push).
+- **Remaining Roadmap:** **13 stages** (**23 through 35**).
+- **Current Gate:** **Stopped after Stage 22** — do **NOT** start Stage 23 without explicit Project Owner approval.

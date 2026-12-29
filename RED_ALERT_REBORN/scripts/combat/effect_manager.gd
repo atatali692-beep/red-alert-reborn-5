@@ -35,6 +35,7 @@ func _ready() -> void:
 			"from_pos": Vector2.ZERO,
 			"to_pos": Vector2.ZERO,
 			"width": 2.4,
+			"altitude": 0.0,
 			"age": 0.0,
 			"lifetime": 0.5,
 			"scale": 1.0,
@@ -160,6 +161,28 @@ func spawn_explosion(pos: Vector2, scale: float, tint: Color = Color(1.0, 0.52, 
 		_spawn("smoke", pos + Vector2(0.0, -0.15), 1.15, scale * 1.1, Color(0.18, 0.18, 0.2), PRIO_AMBIENT)
 
 
+func spawn_air_crash(
+	pos: Vector2,
+	altitude: float = 1.75,
+	scale: float = 1.0,
+	tint: Color = Color(0.95, 0.45, 0.16)
+) -> void:
+	var slot: Dictionary = _acquire_slot(PRIO_CRITICAL)
+	if slot.is_empty():
+		spawn_explosion(pos, 1.15 * scale, tint)
+		spawn_crater(pos, 0.85 * scale)
+		return
+	slot["active"] = true
+	slot["kind"] = "air_crash"
+	slot["pos"] = pos
+	slot["altitude"] = maxf(0.5, altitude)
+	slot["age"] = 0.0
+	slot["lifetime"] = clampf(0.55 + altitude * 0.22, 0.65, 1.25)
+	slot["scale"] = scale
+	slot["color"] = tint
+	slot["priority"] = PRIO_CRITICAL
+
+
 func spawn_crater(pos: Vector2, scale: float) -> void:
 	var crater := {"pos": pos, "scale": scale}
 	if _craters.size() < MAX_CRATERS:
@@ -208,7 +231,14 @@ func step(dt: float) -> void:
 			continue
 		e["age"] = float(e["age"]) + dt
 		if float(e["age"]) >= float(e["lifetime"]):
+			var kind_done: String = str(e["kind"])
+			var pos_done: Vector2 = e["pos"]
+			var sc_done: float = float(e["scale"])
+			var col_done: Color = e["color"]
 			e["active"] = false
+			if kind_done == "air_crash":
+				spawn_explosion(pos_done, 1.15 * sc_done, col_done)
+				spawn_crater(pos_done, 0.85 * sc_done)
 	var i: int = _death_decals.size() - 1
 	while i >= 0:
 		var d: Dictionary = _death_decals[i]

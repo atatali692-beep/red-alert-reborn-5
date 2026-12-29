@@ -8,7 +8,7 @@ signal production_completed(faction_id: String, tab: String, item_id: String)
 signal building_placed(faction_id: String, type_id: String, origin: Vector2i, building_id: int)
 signal unit_trained(faction_id: String, type_id: String, unit_id: int)
 
-const TABS: Array[String] = ["building", "defense", "infantry", "vehicle", "naval"]
+const TABS: Array[String] = ["building", "defense", "infantry", "vehicle", "naval", "air"]
 const MAX_QUEUE_LEN: int = 6
 
 var _queues: Dictionary = {}
@@ -92,6 +92,25 @@ func get_missing_prereq_label(
 	return prereq
 
 
+func get_effective_item_cost(
+	tab: String, item_id: String, faction_id: String, buildings: BuildingManager = null
+) -> int:
+	var def: Dictionary = _get_item_def(tab, item_id)
+	if def.is_empty():
+		return 0
+	var base_cost: float = float(def.get("cost", 100))
+	var gm: Node = Services.game_manager(self)
+	var cost_mult: float = 1.0
+	if gm != null and gm.has_method("get_faction_bonus_value"):
+		if tab == "vehicle":
+			cost_mult = float(gm.call("get_faction_bonus_value", faction_id, "vehicle_cost_mult", 1.0))
+		elif tab == "infantry":
+			cost_mult = float(gm.call("get_faction_bonus_value", faction_id, "infantry_cost_mult", 1.0))
+	if buildings != null:
+		cost_mult *= buildings.get_factory_cost_mult(faction_id, tab)
+	return maxi(1, int(round(base_cost * cost_mult)))
+
+
 func queue_item(
 	tab: String,
 	item_id: String,
@@ -101,15 +120,7 @@ func queue_item(
 	if not can_queue_item(tab, item_id, faction_id, buildings):
 		return false
 	var def: Dictionary = _get_item_def(tab, item_id)
-	var base_cost: float = float(def.get("cost", 100))
-	var gm: Node = Services.game_manager(self)
-	var cost_mult: float = 1.0
-	if gm != null and gm.has_method("get_faction_bonus_value"):
-		if tab == "vehicle":
-			cost_mult = float(gm.call("get_faction_bonus_value", faction_id, "vehicle_cost_mult", 1.0))
-		elif tab == "infantry":
-			cost_mult = float(gm.call("get_faction_bonus_value", faction_id, "infantry_cost_mult", 1.0))
-	var total_cost: int = maxi(1, int(round(base_cost * cost_mult)))
+	var total_cost: int = get_effective_item_cost(tab, item_id, faction_id, buildings)
 	var build_time: float = maxf(0.5, float(def.get("build_time", 4.0)))
 	var q: Array = _get_queue(faction_id, tab)
 	# Building and Defense tabs each allow one active structure construction at a time
@@ -264,6 +275,24 @@ func _complete_entry(
 		return
 	if tab == "defense":
 		_ready_defense[faction_id] = item_id
+		return
+	if tab == "air":
+		var airbase: Dictionary = buildings.find_available_airbase(faction_id, -1, true)
+		if airbase.is_empty():
+			airbase = buildings.find_available_airbase(faction_id, -1, false)
+		if airbase.is_empty() or units == null or world == null:
+			return
+		var ab_id: int = int(airbase["id"])
+		var ab_cell := Vector2i(int(round(float(airbase["pos"].x))), int(round(float(airbase["pos"].y))))
+		var a_uid: int = units.spawn_unit(item_id, ab_cell, faction_id)
+		if a_uid > 0:
+			var slot_idx: int = buildings.assign_aircraft_to_airbase(ab_id, a_uid)
+			if slot_idx >= 0:
+				var pad_pos: Vector2 = buildings.get_airbase_pad_world_pos(ab_id, slot_idx)
+				units.dock_aircraft_at_airbase(a_uid, ab_id, pad_pos)
+			else:
+				units.issue_move_order(a_uid, airbase["rally_point"], world, false, false)
+			unit_trained.emit(faction_id, item_id, a_uid)
 		return
 	var prod: Dictionary = buildings.find_producer_building(tab, faction_id)
 	if prod.is_empty() or units == null or world == null:

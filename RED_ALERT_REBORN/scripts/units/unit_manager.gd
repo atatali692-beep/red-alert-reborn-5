@@ -12,6 +12,7 @@ signal unit_crushed(crusher_id: int, victim_id: int, pos: Vector2, victim_factio
 signal mcv_deployed(unit_id: int, building_id: int, faction: String)
 signal engineer_sabotaged(eng_id: int, building_id: int, damage: float)
 signal unit_drowned(unit_id: int, pos: Vector2, faction: String)
+signal air_unit_crashed(unit_id: int, pos: Vector2, altitude: float, faction: String)
 
 const XP_VETERAN: int = 120
 const XP_ELITE: int = 300
@@ -65,12 +66,16 @@ func spawn_unit(type_id: String, cell: Vector2i, faction_override: String = "") 
 		if cat_str == "vehicle":
 			sub_hp_mult = float(gm.call("get_faction_bonus_value", faction_id, "vehicle_hp_mult", 1.0))
 			sub_spd_mult = float(gm.call("get_faction_bonus_value", faction_id, "vehicle_speed_mult", 1.0))
-		else:
+		elif cat_str == "infantry":
 			sub_hp_mult = float(gm.call("get_faction_bonus_value", faction_id, "infantry_hp_mult", 1.0))
 			sub_spd_mult = float(gm.call("get_faction_bonus_value", faction_id, "infantry_speed_mult", 1.0))
 	max_hp *= sub_hp_mult
 	base_speed *= sub_spd_mult
 	var is_harvester: bool = bool(def.get("is_harvester", type_id.find("harvester") != -1))
+	var domain_str: String = str(def.get("domain", "ground"))
+	var is_air: bool = domain_str == "air"
+	var cruise_alt: float = float(def.get("cruise_altitude", 1.75 if is_air else 0.0))
+	var max_ammo_val: int = int(def.get("max_ammo", 0))
 	var unit := {
 		"id": uid,
 		"type_id": type_id,
@@ -120,6 +125,14 @@ func spawn_unit(type_id: String, cell: Vector2i, faction_override: String = "") 
 		"crushed": false,
 		"hp": max_hp,
 		"max_hp": max_hp,
+		"shield": float(def.get("max_shield", 0.0)),
+		"max_shield": float(def.get("max_shield", 0.0)),
+		"shield_regen": float(def.get("shield_regen", 0.0)),
+		"shield_delay": float(def.get("shield_delay", 3.5)),
+		"shield_regen_timer": 0.0,
+		"cargo_capacity": float(def.get("cargo_capacity", 0.0)),
+		"harvest_mult": float(def.get("harvest_mult", 1.0)),
+		"unload_mult": float(def.get("unload_mult", 1.0)),
 		"cooldown": 0.0,
 		"burst_remaining": 0,
 		"burst_timer": 0.0,
@@ -152,6 +165,17 @@ func spawn_unit(type_id: String, cell: Vector2i, faction_override: String = "") 
 		"sonar_range": float(def.get("sonar_range", 0.0)),
 		"passengers": [],
 		"inside_transport": -1,
+		"air_mode": str(def.get("air_mode", "")),
+		"cruise_altitude": cruise_alt,
+		"altitude": cruise_alt if is_air else 0.0,
+		"max_ammo": max_ammo_val,
+		"ammo": max_ammo_val,
+		"rearm_rate": float(def.get("rearm_rate", 1.0)),
+		"rearm_accum": 0.0,
+		"air_state": "airborne" if is_air else "",
+		"home_airbase_id": -1,
+		"orbit_angle": 0.0,
+		"orbit_center": start_pos,
 	}
 	_id_to_index[uid] = _units.size()
 	_units.append(unit)
@@ -189,13 +213,20 @@ func get_selected_ids() -> Array[int]:
 func get_selected_summary() -> Dictionary:
 	var vehicles: int = 0
 	var infantry: int = 0
+	var air_cnt: int = 0
+	var naval_cnt: int = 0
 	var veterans: int = 0
 	var elites: int = 0
 	for u in _units:
 		if not u["alive"] or not u["selected"]:
 			continue
-		if str(u["category"]) == "vehicle":
+		var cat: String = str(u["category"])
+		if cat == "vehicle":
 			vehicles += 1
+		elif cat == "air":
+			air_cnt += 1
+		elif cat == "naval":
+			naval_cnt += 1
 		else:
 			infantry += 1
 		var rank: int = int(u["veterancy"])
@@ -204,9 +235,11 @@ func get_selected_summary() -> Dictionary:
 		elif rank >= 2:
 			elites += 1
 	return {
-		"total": vehicles + infantry,
+		"total": vehicles + infantry + air_cnt + naval_cnt,
 		"vehicles": vehicles,
 		"infantry": infantry,
+		"air": air_cnt,
+		"naval": naval_cnt,
 		"veterans": veterans,
 		"elites": elites,
 	}
@@ -383,6 +416,16 @@ func issue_attack_order(uid: int, target_kind: String, target_id: int) -> void:
 	var u: Dictionary = get_unit(uid)
 	if u.is_empty() or not u["alive"]:
 		return
+	if str(u.get("domain", "ground")) == "air":
+		if int(u.get("max_ammo", 0)) > 0 and int(u.get("ammo", 0)) <= 0:
+			return
+		var ast: String = str(u.get("air_state", "airborne"))
+		if ast == "parked" or ast == "rearming" or ast == "returning":
+			u["air_state"] = "takeoff"
+			u["path"] = PackedVector2Array()
+			u["path_index"] = 0
+		elif ast == "circling":
+			u["air_state"] = "airborne"
 	(u["queued_orders"] as Array).clear()
 	u["state"] = "attack"
 	u["target_kind"] = target_kind
@@ -598,7 +641,15 @@ func apply_damage(
 	var rank: int = int(u["veterancy"])
 	var armor_mult: float = 0.80 if rank >= 2 else (0.90 if rank == 1 else 1.0)
 	var p_mult: float = prone_mult if float(u.get("prone_timer", 0.0)) > 0.0 else 1.0
-	u["hp"] = float(u["hp"]) - amount * armor_mult * p_mult
+	var dmg: float = amount * armor_mult * p_mult
+	if float(u.get("max_shield", 0.0)) > 0.0:
+		u["shield_regen_timer"] = float(u.get("shield_delay", 3.5))
+		var cur_sh: float = float(u.get("shield", 0.0))
+		if cur_sh > 0.0:
+			var absorbed: float = minf(cur_sh, dmg)
+			u["shield"] = cur_sh - absorbed
+			dmg -= absorbed
+	u["hp"] = float(u["hp"]) - dmg
 	u["hit_flash"] = 0.14
 	if float(u["hp"]) <= 0.0:
 		u["hp"] = 0.0
@@ -616,6 +667,8 @@ func apply_damage(
 				pu["selected"] = false
 				unit_destroyed.emit(int(pu["id"]), u["pos"], str(pu["faction"]), str(pu["category"]))
 		tr_pass.clear()
+		if str(u.get("domain", "ground")) == "air" and float(u.get("altitude", 0.0)) > 0.15:
+			air_unit_crashed.emit(uid, u["pos"], float(u["altitude"]), str(u["faction"]))
 		unit_destroyed.emit(uid, u["pos"], str(u["faction"]), str(u["category"]))
 		return true
 	if trigger_prone and bool(u.get("can_prone", false)):
@@ -712,6 +765,55 @@ func try_engineer_repair_bridge(eng_id: int, cell: Vector2i, world: WorldManager
 	return true
 
 
+func dock_aircraft_at_airbase(uid: int, airbase_id: int, pad_pos: Vector2) -> void:
+	var u: Dictionary = get_unit(uid)
+	if u.is_empty() or not u["alive"]:
+		return
+	u["home_airbase_id"] = airbase_id
+	u["pos"] = pad_pos
+	u["prev_pos"] = pad_pos
+	u["vel"] = Vector2.ZERO
+	u["altitude"] = 0.0
+	u["air_state"] = "parked"
+	u["state"] = "idle"
+	u["orbit_center"] = pad_pos
+	u["path"] = PackedVector2Array()
+	u["path_index"] = 0
+	u["target_kind"] = ""
+	u["target_id"] = -1
+
+
+func send_aircraft_to_rearm(uid: int, buildings: BuildingManager) -> bool:
+	var u: Dictionary = get_unit(uid)
+	if u.is_empty() or not u["alive"] or str(u.get("domain", "ground")) != "air" or buildings == null:
+		return false
+	var fac: String = str(u["faction"])
+	var pref_id: int = int(u.get("home_airbase_id", -1))
+	var ab: Dictionary = buildings.find_available_airbase(fac, pref_id, true)
+	if ab.is_empty():
+		ab = buildings.find_available_airbase(fac, pref_id, false)
+	if ab.is_empty():
+		return false
+	var ab_id: int = int(ab["id"])
+	var slot_idx: int = buildings.assign_aircraft_to_airbase(ab_id, uid)
+	var pad_pos: Vector2 = (
+		buildings.get_airbase_pad_world_pos(ab_id, slot_idx)
+		if slot_idx >= 0
+		else Vector2(ab["pos"])
+	)
+	if slot_idx >= 0:
+		u["home_airbase_id"] = ab_id
+	u["air_state"] = "returning"
+	u["state"] = "move"
+	u["target_kind"] = ""
+	u["target_id"] = -1
+	u["burst_remaining"] = 0
+	u["move_goal"] = pad_pos
+	u["path"] = PackedVector2Array([u["pos"], pad_pos])
+	u["path_index"] = 1
+	return true
+
+
 func load_transport(transport_id: int, passenger_id: int) -> bool:
 	var tr: Dictionary = get_unit(transport_id)
 	var pa: Dictionary = get_unit(passenger_id)
@@ -719,14 +821,32 @@ func load_transport(transport_id: int, passenger_id: int) -> bool:
 		return false
 	if not bool(tr.get("is_transport", false)) or int(tr.get("capacity", 0)) <= 0:
 		return false
-	if str(tr["faction"]) != str(pa["faction"]) or str(pa["category"]) != "infantry":
+	if str(tr["faction"]) != str(pa["faction"]):
+		return false
+	var pass_list: Array = tr["passengers"]
+	if not pass_list.is_empty():
+		var first_p: Dictionary = get_unit(int(pass_list[0]))
+		if not first_p.is_empty() and str(first_p.get("category", "")) == "vehicle":
+			return false
+	var pa_cat: String = str(pa["category"])
+	var is_heli_tr: bool = str(tr.get("air_mode", "")) == "transport_heli"
+	if pa_cat == "infantry":
+		if pass_list.size() >= int(tr["capacity"]):
+			return false
+	elif (
+		is_heli_tr
+		and pa_cat == "vehicle"
+		and not bool(pa.get("is_mcv", false))
+		and not bool(pa.get("is_harvester", false))
+		and float(pa.get("radius", 1.0)) <= 0.46
+	):
+		if not pass_list.is_empty():
+			return false
+	else:
 		return false
 	if int(pa.get("inside_transport", -1)) >= 0 or int(pa.get("garrisoned_in", -1)) >= 0:
 		return false
 	if (tr["pos"] as Vector2).distance_to(pa["pos"]) > 2.6:
-		return false
-	var pass_list: Array = tr["passengers"]
-	if pass_list.size() >= int(tr["capacity"]):
 		return false
 	pass_list.append(passenger_id)
 	pa["inside_transport"] = transport_id
@@ -748,8 +868,13 @@ func unload_transport(transport_id: int, world: WorldManager) -> int:
 	var pass_list: Array = tr.get("passengers", [])
 	if pass_list.is_empty():
 		return 0
+	var is_air_tr: bool = str(tr.get("domain", "ground")) == "air"
 	var orig := Vector2i(int(round(float(tr["pos"].x))), int(round(float(tr["pos"].y))))
-	var drop_cell: Vector2i = world.find_nearest_walkable(orig, 4)
+	var drop_cell: Vector2i = world.find_nearest_walkable(orig, 6 if is_air_tr else 4)
+	if is_air_tr and not world.is_walkable_cell(drop_cell.x, drop_cell.y):
+		return 0
+	if is_air_tr:
+		tr["altitude"] = minf(float(tr.get("altitude", 1.5)), 0.45)
 	var drop_pos := Vector2(float(drop_cell.x), float(drop_cell.y))
 	var released: int = 0
 	for pid_raw in pass_list:
@@ -764,9 +889,17 @@ func unload_transport(transport_id: int, world: WorldManager) -> int:
 	return released
 
 
-func step_movement(dt: float, world: WorldManager, spatial_hash: SpatialHash2D) -> void:
+func step_movement(
+	dt: float,
+	world: WorldManager,
+	spatial_hash: SpatialHash2D,
+	buildings: BuildingManager = null
+) -> void:
 	for u in _units:
 		if not u["alive"] or int(u.get("garrisoned_in", -1)) >= 0 or int(u.get("inside_transport", -1)) >= 0:
+			if not u["alive"] and int(u.get("home_airbase_id", -1)) > 0 and buildings != null:
+				buildings.release_aircraft_from_airbase(int(u["id"]))
+				u["home_airbase_id"] = -1
 			continue
 		u["prev_pos"] = u["pos"]
 		u["cooldown"] = maxf(0.0, float(u["cooldown"]) - dt)
@@ -796,11 +929,18 @@ func step_movement(dt: float, world: WorldManager, spatial_hash: SpatialHash2D) 
 			u["vel"] = Vector2.ZERO
 			continue
 
-		# Veteran / Elite passive self-repair (classic RA2 perk)
+		# Veteran / Elite passive self-repair (classic RA2 perk) & Energy Shield recharge
 		var rank: int = int(u["veterancy"])
 		if rank > 0 and float(u["hp"]) < float(u["max_hp"]):
 			var heal_rate: float = 5.5 if rank >= 2 else 2.4
 			u["hp"] = minf(float(u["max_hp"]), float(u["hp"]) + heal_rate * dt)
+		var max_sh: float = float(u.get("max_shield", 0.0))
+		if max_sh > 0.0:
+			var sh_wait: float = float(u.get("shield_regen_timer", 0.0))
+			if sh_wait > 0.0:
+				u["shield_regen_timer"] = maxf(0.0, sh_wait - dt)
+			elif float(u.get("shield", 0.0)) < max_sh:
+				u["shield"] = minf(max_sh, float(u.get("shield", 0.0)) + float(u.get("shield_regen", 12.0)) * dt)
 
 		var pos: Vector2 = u["pos"]
 		var eff_speed: float = float(u["speed"])
@@ -808,7 +948,16 @@ func step_movement(dt: float, world: WorldManager, spatial_hash: SpatialHash2D) 
 			eff_speed *= float(u.get("prone_speed_mult", 0.5))
 		if float(u.get("slow_timer", 0.0)) > 0.0:
 			eff_speed *= 0.55
+
+		var dom_u: String = str(u.get("domain", "ground"))
+		var is_air_u: bool = dom_u == "air"
 		var desired_vel := Vector2.ZERO
+		if is_air_u:
+			var air_step: Dictionary = _step_air_unit(u, dt, world, buildings, eff_speed)
+			if bool(air_step.get("skip", false)):
+				continue
+			desired_vel = air_step.get("desired_vel", Vector2.ZERO)
+
 		var path: PackedVector2Array = u["path"]
 		var path_idx: int = int(u["path_index"])
 
@@ -826,17 +975,18 @@ func step_movement(dt: float, world: WorldManager, spatial_hash: SpatialHash2D) 
 					_on_path_complete(u, world)
 			else:
 				desired_vel = (to_wp / dist) * eff_speed
-				# Stuck detection & single-shot repath if blocked by crowds or building changes
-				u["stuck_timer"] = float(u["stuck_timer"]) + dt
-				if float(u["stuck_timer"]) >= STUCK_CHECK_INTERVAL:
-					var moved: float = pos.distance_to(u["stuck_ref_pos"])
-					u["stuck_timer"] = 0.0
-					u["stuck_ref_pos"] = pos
-					if moved < 0.15:
-						var repath: PackedVector2Array = world.find_path(pos, u["move_goal"])
-						u["path"] = repath
-						u["path_index"] = 1 if repath.size() > 1 else 0
-		elif str(u["state"]) == "guard" and not bool(u.get("is_harvester", false)):
+				if not is_air_u:
+					# Stuck detection & single-shot repath if blocked by crowds or building changes
+					u["stuck_timer"] = float(u["stuck_timer"]) + dt
+					if float(u["stuck_timer"]) >= STUCK_CHECK_INTERVAL:
+						var moved: float = pos.distance_to(u["stuck_ref_pos"])
+						u["stuck_timer"] = 0.0
+						u["stuck_ref_pos"] = pos
+						if moved < 0.15:
+							var repath: PackedVector2Array = world.find_path(pos, u["move_goal"])
+							u["path"] = repath
+							u["path_index"] = 1 if repath.size() > 1 else 0
+		elif not is_air_u and str(u["state"]) == "guard" and not bool(u.get("is_harvester", false)):
 			var g_orig: Vector2 = u.get("guard_origin", pos)
 			if pos.distance_to(g_orig) > GUARD_LEASH_RADIUS:
 				u["target_kind"] = ""
@@ -849,8 +999,8 @@ func step_movement(dt: float, world: WorldManager, spatial_hash: SpatialHash2D) 
 		var sep := Vector2.ZERO
 		var radius_u: float = float(u["radius"])
 		var uid: int = int(u["id"])
-		var can_crush: bool = bool(u.get("crush_capable", false))
-		var is_crushable_u: bool = bool(u.get("crushable", false))
+		var can_crush: bool = bool(u.get("crush_capable", false)) and not is_air_u
+		var is_crushable_u: bool = bool(u.get("crushable", false)) and not is_air_u
 		var u_faction: String = str(u["faction"])
 		var moving_fast: bool = desired_vel.length_squared() > 0.25
 		spatial_hash.query_radius(pos, radius_u * 2.5, _neighbor_scratch)
@@ -859,6 +1009,9 @@ func step_movement(dt: float, world: WorldManager, spatial_hash: SpatialHash2D) 
 				continue
 			var other: Dictionary = get_unit(other_id)
 			if other.is_empty() or not other["alive"]:
+				continue
+			var other_is_air: bool = str(other.get("domain", "ground")) == "air"
+			if is_air_u != other_is_air:
 				continue
 			var diff: Vector2 = pos - Vector2(other["pos"])
 			var d: float = diff.length()
@@ -894,7 +1047,6 @@ func step_movement(dt: float, world: WorldManager, spatial_hash: SpatialHash2D) 
 				clampi(int(round(next_pos.y)), 0, world.height - 1)
 			)
 			var walkable: bool = _is_cell_passable_for_unit(u, next_cell.x, next_cell.y, world)
-			var dom_u: String = str(u.get("domain", "ground"))
 			var elev_ok: bool = (
 				true
 				if (dom_u == "naval" or dom_u == "sub" or dom_u == "air")
@@ -937,6 +1089,107 @@ func step_movement(dt: float, world: WorldManager, spatial_hash: SpatialHash2D) 
 		u["vel"] = final_vel
 
 
+func _step_air_unit(
+	u: Dictionary,
+	dt: float,
+	world: WorldManager,
+	buildings: BuildingManager,
+	eff_speed: float
+) -> Dictionary:
+	var uid: int = int(u["id"])
+	var pos: Vector2 = u["pos"]
+	var air_st: String = str(u.get("air_state", "airborne"))
+	var air_mode: String = str(u.get("air_mode", "helicopter"))
+	var cruise_alt: float = float(u.get("cruise_altitude", 1.75))
+	var cur_alt: float = float(u.get("altitude", cruise_alt))
+	var max_ammo: int = int(u.get("max_ammo", 0))
+	var ammo: int = int(u.get("ammo", max_ammo))
+	var climb_spd: float = 2.4
+
+	if air_st == "parked":
+		u["altitude"] = move_toward(cur_alt, 0.0, climb_spd * dt)
+		u["vel"] = Vector2.ZERO
+		return {"skip": true, "desired_vel": Vector2.ZERO}
+
+	if air_st == "rearming":
+		u["altitude"] = move_toward(cur_alt, 0.0, climb_spd * dt)
+		u["vel"] = Vector2.ZERO
+		if float(u["hp"]) < float(u["max_hp"]):
+			u["hp"] = minf(float(u["max_hp"]), float(u["hp"]) + 14.0 * dt)
+		if max_ammo > 0 and ammo < max_ammo:
+			var acc: float = float(u.get("rearm_accum", 0.0)) + float(u.get("rearm_rate", 1.0)) * dt
+			while acc >= 1.0 and ammo < max_ammo:
+				acc -= 1.0
+				ammo += 1
+			u["rearm_accum"] = acc
+			u["ammo"] = ammo
+		if max_ammo <= 0 or ammo >= max_ammo:
+			u["rearm_accum"] = 0.0
+			u["air_state"] = "parked"
+			u["state"] = "idle"
+		return {"skip": true, "desired_vel": Vector2.ZERO}
+
+	if air_st == "returning":
+		var goal_p: Vector2 = u.get("move_goal", pos)
+		var dist_pad: float = pos.distance_to(goal_p)
+		if buildings != null:
+			var hb_id: int = int(u.get("home_airbase_id", -1))
+			var hb: Dictionary = buildings.get_building(hb_id) if hb_id > 0 else {}
+			if hb_id <= 0 or hb.is_empty() or not hb["alive"]:
+				if not send_aircraft_to_rearm(uid, buildings):
+					u["air_state"] = "circling"
+					u["orbit_center"] = pos
+					u["path"] = PackedVector2Array()
+					u["state"] = "idle"
+					return {"skip": false, "desired_vel": Vector2.ZERO}
+				goal_p = u.get("move_goal", pos)
+				dist_pad = pos.distance_to(goal_p)
+		if dist_pad <= 0.65:
+			u["pos"] = goal_p
+			u["path"] = PackedVector2Array()
+			u["path_index"] = 0
+			u["vel"] = Vector2.ZERO
+			u["altitude"] = 0.0
+			u["air_state"] = "rearming"
+			u["state"] = "idle"
+			return {"skip": true, "desired_vel": Vector2.ZERO}
+		var target_ret_alt: float = 0.35 if dist_pad < 1.35 else cruise_alt
+		u["altitude"] = move_toward(cur_alt, target_ret_alt, climb_spd * dt)
+		return {"skip": false, "desired_vel": Vector2.ZERO}
+
+	u["altitude"] = move_toward(cur_alt, cruise_alt, climb_spd * dt)
+	if air_st == "takeoff" and float(u["altitude"]) >= cruise_alt * 0.72:
+		u["air_state"] = "airborne"
+		air_st = "airborne"
+
+	var path_arr: PackedVector2Array = u["path"]
+	if max_ammo > 0 and ammo <= 0 and path_arr.is_empty() and buildings != null:
+		if send_aircraft_to_rearm(uid, buildings):
+			return {"skip": false, "desired_vel": Vector2.ZERO}
+
+	if air_mode == "jet" and path_arr.is_empty() and str(u["target_kind"]).is_empty():
+		if air_st != "circling":
+			u["air_state"] = "circling"
+			u["orbit_center"] = pos
+			air_st = "circling"
+
+	if air_st == "circling":
+		if not path_arr.is_empty():
+			u["air_state"] = "airborne"
+		elif str(u["target_kind"]).is_empty():
+			var ang: float = float(u.get("orbit_angle", 0.0)) + (maxf(1.5, eff_speed) / 2.2) * dt
+			u["orbit_angle"] = ang
+			var orb_c: Vector2 = u.get("orbit_center", pos)
+			var orb_p := Vector2(
+				clampf(orb_c.x + cos(ang) * 2.0, 1.0, float(world.width) - 2.0),
+				clampf(orb_c.y + sin(ang) * 2.0, 1.0, float(world.height) - 2.0)
+			)
+			var orb_diff: Vector2 = orb_p - pos
+			if orb_diff.length_squared() > 0.001:
+				return {"skip": false, "desired_vel": orb_diff.normalized() * eff_speed}
+	return {"skip": false, "desired_vel": Vector2.ZERO}
+
+
 func _is_cell_passable_for_unit(u: Dictionary, cx: int, cy: int, world: WorldManager) -> bool:
 	var dom: String = str(u.get("domain", "ground"))
 	if bool(u.get("amphibious", false)) or dom == "amphibious":
@@ -964,6 +1217,14 @@ func _assign_path_order(
 		path = pf.find_path(u["pos"], dest, pf_dom)
 	elif dom == "naval" or dom == "sub" or amphib:
 		path = PackedVector2Array([u["pos"], dest])
+	elif dom == "air":
+		path = PackedVector2Array([u["pos"], dest])
+		u["orbit_center"] = dest
+		var ast_p: String = str(u.get("air_state", "airborne"))
+		if ast_p == "parked" or ast_p == "rearming" or float(u.get("altitude", 0.0)) < 0.25:
+			u["air_state"] = "takeoff"
+		else:
+			u["air_state"] = "airborne"
 	else:
 		path = world.find_path(u["pos"], dest)
 	u["path"] = path
@@ -987,6 +1248,10 @@ func _on_path_complete(u: Dictionary, world: WorldManager) -> void:
 	if str(u["state"]) == "move" or str(u["state"]) == "attack_move":
 		u["state"] = "guard"
 		u["guard_origin"] = u["pos"]
+		if str(u.get("domain", "ground")) == "air" and str(u.get("air_mode", "")) == "jet":
+			if str(u.get("air_state", "")) != "returning":
+				u["air_state"] = "circling"
+				u["orbit_center"] = u["pos"]
 
 
 func _rotate_toward(current: float, target: float, max_step: float) -> float:

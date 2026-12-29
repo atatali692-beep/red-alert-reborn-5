@@ -225,7 +225,7 @@
       "modification_allowed": true,
       "redistribution_allowed": true,
       "attribution": "Original art created exclusively for RED ALERT REBORN.",
-      "sha256": "e1f80bf944f52416720689b28352d3225e0bc22133af2682d4e3e0192034c8ef",
+      "sha256": "dee6e6f0aaeff726dcb163769ec909f6cb0657b051795ae627cc1368b2c483e3",
       "origin_status": "original_ai_assisted",
       "source_model_ref": "assets/source/vanguard_hero.jpg",
       "baked_texture_ref": "assets/sprites/icons_atlas.png",
@@ -242,7 +242,7 @@
       "modification_allowed": true,
       "redistribution_allowed": true,
       "attribution": "Original art created exclusively for RED ALERT REBORN.",
-      "sha256": "56458790cacc2a78f3559082fde4110e10f5ee434a50d0b5d4037cf7d5cfdb76",
+      "sha256": "d97400f3f7d76dc4c9295639cfc05bdc40e3f024630e664f453b32a50ced9db9",
       "origin_status": "original",
       "baked_texture_ref": "assets/sprites/icons_atlas.png",
       "created_date": "2026-12-29"

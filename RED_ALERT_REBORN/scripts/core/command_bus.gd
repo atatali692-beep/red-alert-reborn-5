@@ -203,6 +203,22 @@ func _execute_building_cmd(kind: String, faction: String, data: Dictionary) -> v
 		"unload_transport":
 			if _units != null and _world != null:
 				_units.unload_transport(int(data.get("transport_id", -1)), _world)
+		"harvest_patch":
+			if _resources != null and _units != null and _world != null:
+				var h_cell: Vector2i = data.get("cell", Vector2i(-1, -1))
+				for h_uid in _to_int_array(data.get("unit_ids", [])):
+					_resources.command_harvest_cell(h_uid, h_cell, _world, _units)
+				if _effects != null and h_cell.x >= 0:
+					_effects.spawn_command_ring(Vector2(float(h_cell.x), float(h_cell.y)), false)
+		"force_dump":
+			if _resources != null and _buildings != null and _world != null and _units != null:
+				var ref_id: int = int(data.get("building_id", -1))
+				for d_uid in _to_int_array(data.get("unit_ids", [])):
+					_resources.command_force_dump(d_uid, _buildings, _world, _units, ref_id)
+				if _effects != null and ref_id > 0:
+					var rb: Dictionary = _buildings.get_building(ref_id)
+					if not rb.is_empty():
+						_effects.spawn_command_ring(rb["pos"], false)
 
 
 func _to_int_array(raw: Variant) -> Array[int]:

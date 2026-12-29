@@ -55,6 +55,7 @@ var _queue_btn: Button
 var _grp_set_btn: Button
 var _repair_btn: Button
 var _sell_btn: Button
+var _dump_btn: Button
 var _grp_btns: Array[Button] = []
 var _sidebar_wrapper: HBoxContainer
 var _power_bar: Control
@@ -80,6 +81,8 @@ var _refresh_accum: float = 1.0
 func set_economy(p_resources: ResourceManager, p_production: ProductionManager) -> void:
 	resources = p_resources
 	production = p_production
+	if resources != null and not resources.storage_full.is_connected(_on_storage_full):
+		resources.storage_full.connect(_on_storage_full)
 	_rebuild_production_items()
 
 
@@ -308,10 +311,15 @@ func _build_ui(p_world: WorldManager, p_camera: CameraManager) -> void:
 	_sell_btn.pressed.connect(func() -> void: selection.command_sell_building())
 	grp_row.add_child(_sell_btn)
 
+	_dump_btn = _make_btn("Dump", 50)
+	_dump_btn.visible = false
+	_dump_btn.pressed.connect(func() -> void: selection.command_force_dump_selected())
+	grp_row.add_child(_dump_btn)
+
 	# Collapsible RA2-style Cameo Icon Grid Sidebar + vertical Power Meter
 	_sidebar_wrapper = HBoxContainer.new()
 	_sidebar_wrapper.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	_sidebar_wrapper.offset_left = -256
+	_sidebar_wrapper.offset_left = -276
 	_sidebar_wrapper.offset_top = 62
 	_sidebar_wrapper.offset_right = -10
 	_sidebar_wrapper.offset_bottom = 528
@@ -337,7 +345,7 @@ func _build_ui(p_world: WorldManager, p_camera: CameraManager) -> void:
 	_sidebar_panel.add_child(sb_vbox)
 
 	var tab_row := HBoxContainer.new()
-	tab_row.add_theme_constant_override("separation", 3)
+	tab_row.add_theme_constant_override("separation", 2)
 	sb_vbox.add_child(tab_row)
 
 	var tab_specs: Array[Array] = [
@@ -346,10 +354,11 @@ func _build_ui(p_world: WorldManager, p_camera: CameraManager) -> void:
 		["infantry", "Inf"],
 		["vehicle", "Veh"],
 		["naval", "Nav"],
+		["air", "Air"],
 	]
 	for spec in tab_specs:
 		var t_key: String = str(spec[0])
-		var t_btn: Button = _make_btn(str(spec[1]), 42)
+		var t_btn: Button = _make_btn(str(spec[1]), 36)
 		t_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		t_btn.pressed.connect(func() -> void:
 			_active_tab = t_key
@@ -704,7 +713,10 @@ func _process(delta: float) -> void:
 	var pwr_tag: String = " LOW!" if bool(pwr["low_power"]) else ""
 	var inc_txt: String = ""
 	if resources != null:
-		inc_txt = " (+%d/m)" % resources.get_income_per_minute(player_f)
+		var cap_v: int = resources.get_storage_capacity(player_f, buildings)
+		var cap_s: String = "/%d" % cap_v if cap_v > 0 else ""
+		var full_s: String = " SILO!" if resources.is_storage_full(player_f, buildings) else ""
+		inc_txt = "%s%s (+%d/m)" % [cap_s, full_s, resources.get_income_per_minute(player_f)]
 
 	_stats_label.text = (
 		"Cr %d%s | Pwr %+d%s | %d vs %d | %d FPS | %.1fms%s"
@@ -743,6 +755,8 @@ func _process(delta: float) -> void:
 	_sell_btn.visible = show_b_ops
 	if show_b_ops:
 		_repair_btn.text = "Repair*" if bool(sel_b["repairing"]) else "Repair"
+	if _dump_btn != null:
+		_dump_btn.visible = _has_selected_harvester()
 
 	_atk_move_btn.text = "Atk-Move*" if selection.attack_move_armed else "Atk-Move"
 	_queue_btn.text = "Queue*" if selection.queue_mode else "Queue"
@@ -820,8 +834,12 @@ func _refresh_production_sidebar(player_f: String) -> void:
 		var missing_req: String = production.get_missing_prereq_label(
 			_active_tab, item_id, player_f, buildings
 		)
+		var eff_cost: int = production.get_effective_item_cost(_active_tab, item_id, player_f, buildings)
+		if eff_cost <= 0:
+			eff_cost = cost_v
 
-		cap_lbl.text = "%s\n$%d" % [s_name, cost_v]
+		cap_lbl.text = "%s\n$%d" % [s_name, eff_cost]
+		cap_lbl.modulate = Color(0.45, 0.98, 0.68) if eff_cost < cost_v else Color.WHITE
 		if is_ready:
 			style.border_color = Color(0.22, 0.96, 0.52)
 			status_lbl.text = "READY"
@@ -868,6 +886,8 @@ func _tab_short_label(tab_key: String) -> String:
 		return "Inf"
 	if tab_key == "naval":
 		return "Nav"
+	if tab_key == "air":
+		return "Air"
 	return "Veh"
 
 
@@ -907,3 +927,18 @@ func _draw_power_meter() -> void:
 		Color(1.0, 0.96, 0.82, 0.95),
 		2.0
 	)
+
+
+func _on_storage_full(faction_id: String) -> void:
+	if faction_id == Services.player_faction(self):
+		show_toast("Silos needed — Ore storage full!", 3.0)
+
+
+func _has_selected_harvester() -> bool:
+	if units == null:
+		return false
+	for uid in units.get_selected_ids():
+		var u: Dictionary = units.get_unit(uid)
+		if not u.is_empty() and u["alive"] and bool(u.get("is_harvester", false)):
+			return true
+	return false

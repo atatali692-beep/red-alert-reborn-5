@@ -138,6 +138,14 @@ func handle_tap(world_iso_pos: Vector2, is_double_tap: bool, camera: Camera2D) -
 			else:
 				units.try_engineer_action(eng_f_id, int(hit_building["id"]), buildings)
 				effects.spawn_command_ring(hit_building["pos"], false)
+		elif bool(hit_building.get("is_refinery", false)) and resources != null and not _collect_selected_harvesters(selected_ids, true).is_empty():
+			var harv_dump_ids: Array[int] = _collect_selected_harvesters(selected_ids, true)
+			if command_bus != null:
+				command_bus.enqueue("force_dump", player_f, {"unit_ids": harv_dump_ids, "building_id": int(hit_building["id"])})
+			else:
+				for hid in harv_dump_ids:
+					resources.command_force_dump(hid, buildings, world, units, int(hit_building["id"]))
+				effects.spawn_command_ring(hit_building["pos"], false)
 		else:
 			# Tap friendly building -> select building
 			units.clear_selection()
@@ -145,13 +153,38 @@ func handle_tap(world_iso_pos: Vector2, is_double_tap: bool, camera: Camera2D) -
 			hit_building["selected"] = true
 			selection_changed.emit(0)
 	elif not selected_ids.is_empty():
-		# Tap empty ground with units selected -> move order
+		# Tap ore cell with harvester(s) -> harvest_patch; otherwise normal move order
 		var dest: Vector2 = world.iso_to_grid_accurate(world_iso_pos)
 		dest = Vector2(
 			clampf(dest.x, 0.5, float(world.width) - 1.5),
 			clampf(dest.y, 0.5, float(world.height) - 1.5)
 		)
-		if command_bus != null:
+		var tap_cell := Vector2i(int(round(dest.x)), int(round(dest.y)))
+		var tap_is_ore: bool = (
+			world.in_bounds_v(tap_cell)
+			and world.get_terrain(tap_cell.x, tap_cell.y) == WorldManager.TerrainType.ORE
+			and world.get_ore_amount(tap_cell.x, tap_cell.y) > 0
+			and resources != null
+		)
+		var harv_ids: Array[int] = _collect_selected_harvesters(selected_ids, false) if tap_is_ore else []
+		if not harv_ids.is_empty():
+			if command_bus != null:
+				command_bus.enqueue("harvest_patch", player_f, {"unit_ids": harv_ids, "cell": tap_cell})
+			else:
+				for hid in harv_ids:
+					resources.command_harvest_cell(hid, tap_cell, world, units)
+				effects.spawn_command_ring(Vector2(float(tap_cell.x), float(tap_cell.y)), false)
+			var other_ids: Array[int] = []
+			for uid in selected_ids:
+				if not harv_ids.has(uid):
+					other_ids.append(uid)
+			if not other_ids.is_empty():
+				if command_bus != null:
+					command_bus.enqueue("move", player_f, {"unit_ids": other_ids, "dest": dest, "queue": q_order})
+				else:
+					units.issue_group_move(other_ids, dest, world, false, q_order)
+					effects.spawn_command_ring(dest, false)
+		elif command_bus != null:
 			command_bus.enqueue("move", player_f, {"unit_ids": selected_ids, "dest": dest, "queue": q_order})
 		else:
 			units.issue_group_move(selected_ids, dest, world, false, q_order)
@@ -183,7 +216,8 @@ func finish_marquee(viewport: Viewport, _camera: Camera2D) -> void:
 	for u in units.get_all_units():
 		if not u["alive"] or str(u["faction"]) != player_f:
 			continue
-		var iso_pos: Vector2 = world.grid_to_iso(u["pos"])
+		var alt_px: float = float(u.get("altitude", 0.0)) * IsometricRenderer.AIR_ALTITUDE_PX
+		var iso_pos: Vector2 = world.grid_to_iso(u["pos"]) + Vector2(0.0, -alt_px)
 		var screen_pos: Vector2 = xform * iso_pos
 		if rect.has_point(screen_pos):
 			u["selected"] = true
@@ -304,6 +338,24 @@ func command_sell_building() -> int:
 	return buildings.sell_building(int(sel_b["id"]), resources)
 
 
+func command_force_dump_selected() -> bool:
+	if resources == null or units == null or buildings == null or world == null:
+		return false
+	var selected_ids: Array[int] = units.get_selected_ids()
+	var harv_ids: Array[int] = _collect_selected_harvesters(selected_ids, true)
+	if harv_ids.is_empty():
+		return false
+	var player_f: String = Services.player_faction(self)
+	if command_bus != null:
+		command_bus.enqueue("force_dump", player_f, {"unit_ids": harv_ids, "building_id": -1})
+		return true
+	var any_ok: bool = false
+	for hid in harv_ids:
+		if resources.command_force_dump(hid, buildings, world, units, -1):
+			any_ok = true
+	return any_ok
+
+
 func assign_control_group(slot: int) -> int:
 	if slot < 1 or slot > 5:
 		return 0
@@ -418,7 +470,8 @@ func _select_visible_same_type(type_id: String, camera: Camera2D) -> void:
 			continue
 		if str(u["type_id"]) != type_id:
 			continue
-		var screen_pos: Vector2 = xform * world.grid_to_iso(u["pos"])
+		var alt_s: float = float(u.get("altitude", 0.0)) * IsometricRenderer.AIR_ALTITUDE_PX
+		var screen_pos: Vector2 = xform * (world.grid_to_iso(u["pos"]) + Vector2(0.0, -alt_s))
 		if vp_rect.has_point(screen_pos):
 			u["selected"] = true
 
@@ -433,7 +486,8 @@ func _pick_unit(world_iso_pos: Vector2) -> Dictionary:
 			continue
 		if use_fog and str(u["faction"]) != player_f and not fog.is_visible_world(u["pos"]):
 			continue
-		var u_iso: Vector2 = world.grid_to_iso(u["pos"]) + Vector2(0.0, -14.0)
+		var alt_px: float = float(u.get("altitude", 0.0)) * IsometricRenderer.AIR_ALTITUDE_PX
+		var u_iso: Vector2 = world.grid_to_iso(u["pos"]) + Vector2(0.0, -14.0 - alt_px)
 		var d: float = world_iso_pos.distance_to(u_iso)
 		if d < best_d:
 			best_d = d
@@ -463,6 +517,20 @@ func _find_selected_engineer(selected_ids: Array[int]) -> int:
 		if not u.is_empty() and u["alive"] and bool(u.get("is_engineer", false)):
 			return uid
 	return -1
+
+
+func _collect_selected_harvesters(selected_ids: Array[int], require_cargo: bool = false) -> Array[int]:
+	var out: Array[int] = []
+	for uid in selected_ids:
+		var u: Dictionary = units.get_unit(uid)
+		if u.is_empty() or not u["alive"]:
+			continue
+		if not bool(u.get("is_harvester", false)):
+			continue
+		if require_cargo and (resources == null or resources.get_harvester_cargo(uid) <= 0.1):
+			continue
+		out.append(uid)
+	return out
 
 
 func _is_engineer_in_reach(eng_id: int, target_b: Dictionary) -> bool:

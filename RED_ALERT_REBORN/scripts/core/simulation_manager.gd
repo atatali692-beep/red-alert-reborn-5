@@ -109,7 +109,7 @@ func run_single_tick(dt: float) -> void:
 
 	ai.step(dt, tick_count)
 	units.step_sonar_detection(dt)
-	units.step_movement(dt, world, spatial_hash)
+	units.step_movement(dt, world, spatial_hash, buildings)
 	buildings.step_status_effects(dt)
 	buildings.step_visual_anims(dt)
 	buildings.step_tech_hospitals(dt, units)

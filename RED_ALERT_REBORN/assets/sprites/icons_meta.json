@@ -464,6 +464,90 @@
       512,
       128,
       128
+    ],
+    "aegis_airbase": [
+      1536,
+      512,
+      128,
+      128
+    ],
+    "iron_helipad": [
+      1664,
+      512,
+      128,
+      128
+    ],
+    "aegis_falcon": [
+      1792,
+      512,
+      128,
+      128
+    ],
+    "aegis_valkyrie": [
+      1920,
+      512,
+      128,
+      128
+    ],
+    "aegis_stratobomber": [
+      0,
+      640,
+      128,
+      128
+    ],
+    "aegis_carryall": [
+      128,
+      640,
+      128,
+      128
+    ],
+    "iron_mig_striker": [
+      256,
+      640,
+      128,
+      128
+    ],
+    "iron_hind_gunship": [
+      384,
+      640,
+      128,
+      128
+    ],
+    "iron_leviathan_dirigible": [
+      512,
+      640,
+      128,
+      128
+    ],
+    "iron_drop_rotor": [
+      640,
+      640,
+      128,
+      128
+    ],
+    "aegis_silo": [
+      768,
+      640,
+      128,
+      128
+    ],
+    "iron_silo": [
+      896,
+      640,
+      128,
+      128
+    ],
+    "aegis_ore_purifier": [
+      1024,
+      640,
+      128,
+      128
+    ],
+    "iron_industrial_plant": [
+      1152,
+      640,
+      128,
+      128
     ]
   }
 }

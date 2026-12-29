@@ -118,6 +118,22 @@ ICONS: list[tuple[str, str, str, str, str, str, str, str, int, str]] = [
     ("iron_dockyard", "iron_depot.jpg", "#EA580C", "#3D1F10", "NAV", "#C2410C", "98,122,94", "DOCKYARD", 96, "magenta"),
     ("aegis_coastal_battery", "aegis_defense_turret.jpg", "#22D3EE", "#0E3747", "TORP", "#0E7490", "100,118,110", "SHORE DEF", 102, "white"),
     ("iron_sea_mine_turret", "iron_bunker_turret.jpg", "#F97316", "#422112", "TORP", "#C2410C", "100,122,92", "SEA GUARD", 102, "white"),
+    # --- Stage 22 Airbases (2) & Aircraft / Helicopters (8) ---
+    ("aegis_airbase", "aegis_war_factory.jpg", "#38BDF8", "#0F2E4D", "AIR", "#0284C7", "108,112,114", "AIRBASE", 96, "white"),
+    ("iron_helipad", "iron_depot.jpg", "#F97316", "#422010", "AIR", "#C2410C", "102,120,96", "HELIPAD", 96, "magenta"),
+    ("aegis_falcon", "vanguard_hero.jpg", "#38BDF8", "#0D2B45", "JET", "#0284C7", "112,116,114", "FALCON", 102, "magenta"),
+    ("aegis_valkyrie", "vanguard_hero.jpg", "#60A5FA", "#122C4D", "HELI", "#1D4ED8", "108,108,112", "VALKYRIE", 104, "magenta"),
+    ("aegis_stratobomber", "harvester_hero.jpg", "#A5F3FC", "#0E3A54", "BOMB", "#0891B2", "110,104,116", "BOMBER", 96, "magenta"),
+    ("aegis_carryall", "harvester_hero.jpg", "#93C5FD", "#153252", "DROP", "#1E40AF", "106,96,110", "CARRYALL", 100, "magenta"),
+    ("iron_mig_striker", "ironclad_hero.jpg", "#FB923C", "#451A12", "JET", "#C2410C", "106,120,96", "MIG JET", 102, "magenta"),
+    ("iron_hind_gunship", "ironclad_hero.jpg", "#EF4444", "#4A1818", "HELI", "#B91C1C", "102,126,94", "HIND", 104, "magenta"),
+    ("iron_leviathan_dirigible", "ironclad_hero.jpg", "#DC2626", "#3D1010", "BLMP", "#7F1D1D", "96,134,94", "AIRSHIP", 96, "magenta"),
+    ("iron_drop_rotor", "harvester_hero.jpg", "#FCA5A5", "#421B1B", "DROP", "#991B1B", "98,124,84", "DROP HELI", 100, "magenta"),
+    # --- Stage 23 Economy Silos & Boosters (4) ---
+    ("aegis_silo", "aegis_refinery.jpg", "#FCD34D", "#423714", "SILO", "#B45309", "106,108,104", "ORE SILO", 108, "white"),
+    ("iron_silo", "aegis_refinery.jpg", "#FDBA74", "#422514", "SILO", "#C2410C", "98,118,166", "PACT SILO", 108, "white"),
+    ("aegis_ore_purifier", "aegis_refinery.jpg", "#38BDF8", "#103554", "+25%", "#0284C7", "112,116,110", "PURIFIER", 98, "white"),
+    ("iron_industrial_plant", "iron_depot.jpg", "#FB923C", "#421D12", "-25%", "#C2410C", "104,122,94", "IND PLANT", 98, "magenta"),
 ]
 
 
